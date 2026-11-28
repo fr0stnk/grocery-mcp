@@ -151,6 +151,10 @@ A store that cannot start, for example because its credentials are missing, is r
 
 To use a single store's server without the combined server, run `docker compose run --rm -T rami-levy` or `docker compose run --rm -T shufersal`.
 
+## Private two-host deployment
+
+The Sentinel role runs the combined search, basket comparison and price history in a separate read-only MCP on a loopback port. The Pi catalog gateway sends store requests from the Pi and uses the existing Pi adapters for fallback and account status. Both roles run the same pinned CI image in separate Compose projects. See the [Sentinel and Pi deployment guide](deploy/README.md#private-sentinel-and-pi-deployment) for setup, verification, encrypted off-host backups and rollback.
+
 ## Images and CI
 
 [`.github/workflows/tests.yml`](.github/workflows/tests.yml) runs on pushes and pull requests that change `server/` or `scripts/`, excluding Markdown. It has two jobs:
@@ -245,6 +249,7 @@ docker compose up -d         # only for long-running services such as grocery-ht
 | [`deploy/`](deploy/README.md) | The nginx example for the public sign-in URL and Pocket ID |
 | `Dockerfile`, `compose.yaml` | Images and services for `grocery`, `rami-levy` and `shufersal` |
 | `.github/workflows/` | Tests, and multi-platform image publishing |
+| `compose.sentinel.yaml`, `compose.pi-gateway.yaml` | Private read-only MCP, SQLite backup and Pi catalog gateway |
 | `compose.tunnel.yaml` | Optional `grocery-http` and `tunnel` services for ChatGPT, and `pocket-id` under the `auth` profile |
 | `.env.example` | Every credential and setting, with placeholders |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md), [`SECURITY.md`](SECURITY.md) | Development setup and checks, and how to report vulnerabilities |

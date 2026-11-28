@@ -1,6 +1,6 @@
 # Deploy
 
-Files for running Grocery MCP's public, signed-in URL on your own server. Nothing here is used by the default setup: the tunnels and the bridge need none of it.
+Files for Grocery MCP’s optional public sign-in and private two-host deployments.
 
 | File | What it is |
 |---|---|
@@ -20,4 +20,72 @@ Before enabling the profile, check the files with:
 ```sh
 docker compose -f compose.yaml -f compose.tunnel.yaml --profile auth config -q
 sudo nginx -t
+```
+
+## Private Sentinel and Pi deployment
+
+Run these from separate clean checkouts on each host. Keep their environment files outside Git. Both projects use the combined CI image published for amd64 and arm64. Replace the example with the same published `sha-<commit>` tag or `@sha256:<digest>` on both hosts. Record the image index digest and the manifest digest for each host's architecture with `docker buildx imagetools inspect <image>`.
+
+On the Pi, copy `pi-gateway.env.example` to a private `/etc/grocery-pi-gateway/env`. Set both tailnet IPv4 addresses, an unused private port, the branch configured in the regular Pi MCP, and the existing Shufersal session volume. Read the volume name from the regular container's `docker inspect` mounts. Copy any configured delivery overrides or adapter-only search switches to the gateway environment. The regular loopback MCP must be running at `GROCERY_PI_MCP_PORT`. Permit the Sentinel node to reach the gateway port in the tailnet policy. The application also checks the peer address on the socket.
+
+```sh
+docker compose -p grocery-pi-catalog --env-file /etc/grocery-pi-gateway/env -f compose.pi-gateway.yaml config -q
+docker compose -p grocery-pi-catalog --env-file /etc/grocery-pi-gateway/env -f compose.pi-gateway.yaml pull
+docker compose -p grocery-pi-catalog --env-file /etc/grocery-pi-gateway/env -f compose.pi-gateway.yaml up -d
+```
+
+On Sentinel, copy `sentinel.env.example` to `/opt/grocery-sentinel/sentinel.env`. Set the Pi tailnet address and port, an unused loopback port, and paths for encrypted staging and the key. Compose creates the persistent `grocery-sentinel_sqlite` volume and applies migrations at startup. Install the backup directories and key before scheduling backups.
+
+```sh
+docker compose -p grocery-sentinel --env-file /opt/grocery-sentinel/sentinel.env -f compose.sentinel.yaml config -q
+docker compose -p grocery-sentinel --env-file /opt/grocery-sentinel/sentinel.env -f compose.sentinel.yaml pull sentinel
+docker compose -p grocery-sentinel --env-file /opt/grocery-sentinel/sentinel.env -f compose.sentinel.yaml up -d sentinel
+```
+
+From a trusted client, forward the loopback port and check the health JSON. Set the MCP client to `http://127.0.0.1:18991/mcp`. Confirm `server_info` reports the same full commit and `readOnly: true`. Test `search_all_stores` with a Hebrew catalog query and check both store results. Trying `save_preference` returns a read-only tool error.
+
+```sh
+ssh -N -L 18991:127.0.0.1:18991 sentinel.example.com
+```
+
+```sh
+curl --fail --silent --show-error http://127.0.0.1:18991/health
+```
+
+A healthy local response shows `mcp: true`, `sqlite.ok: true`, `sqlite.journalMode: "wal"` and the greatest applied migration. `pi.reachable` checks the gateway and `pi.upstream` checks the Pi's regular loopback MCP. From Sentinel, the gateway check is also available directly with the following request. Substitute the configured tailnet address.
+
+```sh
+curl --fail --silent --show-error -H 'Content-Type: application/json' --data '[{"kind":"health"}]' http://100.64.0.10:18992/catalog/v1
+```
+
+For a failed gateway check, inspect `docker compose ps` and `docker compose logs --tail 50 gateway` using the Pi project arguments, then check tailnet routing and the Pi's regular local `/health`. The Sentinel Compose service accepts local history requests while the Pi is unreachable. Both services use Docker's `unless-stopped` restart policy.
+
+To update, check out the intended revision in both extra projects, change the pinned image in each environment file, then repeat `pull`, `up -d` and the health checks, starting with the gateway. A previous compatible image can be restored with its previous configuration. Use a fresh volume restored from backup when downgrading across an incompatible SQLite migration. To stop the extra services, disable the Sentinel backup timer, then run `docker compose down` with the arguments for each extra project. Keep the named volume and external Shufersal volume by omitting `--volumes`. Production release tags invoke the separate standard Pi workflow.
+
+### Sentinel backup and restore
+
+The backup container uses the [SQLite Online Backup API](https://sqlite.org/backup.html) against the running WAL database. Plaintext snapshot files are transient in the container's tmpfs. Each snapshot passes SQLite integrity and foreign-key checks and leaves the container as AES-256-GCM ciphertext plus a SHA-256 file. The destination stores both together. Retention applies to completed archive pairs. Use a dedicated remote directory and a single timer per directory.
+
+Prepare a private staging directory owned by UID 1000 and a 32-byte hex key file readable only by UID 1000. Keep a recovery copy of the key in a different trusted location from the encrypted archives. Use a dedicated key for this deployment and retain earlier keys while their backups are in retention.
+
+```sh
+sudo install -d -m 0700 /var/lib/grocery-sentinel
+sudo install -d -m 0700 -o 1000 -g 1000 /var/lib/grocery-sentinel/backup
+sudo sh -c 'umask 077; set -C; openssl rand -hex 32 > /var/lib/grocery-sentinel/backup.key'
+sudo chown 1000:1000 /var/lib/grocery-sentinel/backup.key
+```
+
+On the off-host SFTP service, provision a private directory and a dedicated key-based account with list, upload, download, rename and delete permissions in that directory. Set a private SSH client config with a pinned verified host key, dedicated identity, and `IdentitiesOnly yes`. Use `sentinel-backup.env.example` for `/etc/grocery-sentinel/backup.env`. Match `GROCERY_BACKUP_DIR` to the Compose configuration. Install the example service and timer in `/etc/systemd/system`. Update the unit's checkout path if needed, then load the systemd units and run an initial backup.
+
+```sh
+sudo systemctl daemon-reload
+sudo systemctl enable --now grocery-sentinel-backup.timer
+sudo systemctl start grocery-sentinel-backup.service
+sudo systemctl status grocery-sentinel-backup.service --no-pager
+```
+
+Rehearse a restore with a different Compose project and loopback port and an empty staging directory owned by UID 1000. Use the same image and encryption key as the snapshot. Before starting that project's MCP, load the backup environment in a private shell, set `GROCERY_SENTINEL_PROJECT`, `GROCERY_SENTINEL_ENV` and `GROCERY_BACKUP_DIR` to the restore project's values, then run the restore. It downloads from SFTP, checks SHA-256, verifies GCM authentication and SQLite, and refuses to replace an existing database. The restore prints the migration versions and the number of price rows. Start the restore project's MCP and compare those values and a known `price_history` query against the snapshot. Remove the extra test service with `down` when finished.
+
+```sh
+./scripts/sentinel-backup.sh restore "$ARCHIVE_NAME"
 ```

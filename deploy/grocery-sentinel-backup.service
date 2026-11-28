@@ -1,0 +1,11 @@
+[Unit]
+Description=Back up Grocery Sentinel SQLite to private SFTP
+After=docker.service network-online.target
+Wants=network-online.target
+Requires=docker.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/grocery-sentinel/backup.env
+ExecStart=/opt/grocery-sentinel/checkout/scripts/sentinel-backup.sh backup
+TimeoutStartSec=10min

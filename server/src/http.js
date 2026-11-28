@@ -42,13 +42,16 @@ function send(res, status, body, headers = {}) {
  * answers a missing or bad token with 401 and a challenge naming it, and a
  * person who may not use the server with 403. `makeServer` gets the principal.
  */
-export function startHttpServer({ host, port, path = '/mcp', makeServer, log = () => {}, auth = null, extraHosts = [] }) {
+export function startHttpServer({ host, port, path = '/mcp', makeServer, log = () => {}, auth = null, extraHosts = [], health = null }) {
   const hostNames = host === '0.0.0.0' || host === '::' ? null : [host, 'localhost', '127.0.0.1', ...extraHosts.filter(Boolean)];
   const metadataPaths = new Set(['/.well-known/oauth-protected-resource', `/.well-known/oauth-protected-resource${path}`]);
 
   const httpServer = http.createServer(async (req, res) => {
     const { pathname } = new URL(req.url ?? '/', 'http://local');
-    if (pathname === '/health' && req.method === 'GET') return send(res, 200, { ok: true, version: BUILD.version, commit: BUILD.commit, buildDate: BUILD.buildDate });
+    if (pathname === '/health' && req.method === 'GET') {
+      const status = health ? await health() : { ok: true };
+      return send(res, status.ok ? 200 : 503, { version: BUILD.version, commit: BUILD.commit, buildDate: BUILD.buildDate, ...status });
+    }
     if (auth && metadataPaths.has(pathname) && req.method === 'GET') {
       return send(res, 200, protectedResourceMetadata(auth.config), { 'access-control-allow-origin': '*', 'cache-control': 'max-age=3600' });
     }

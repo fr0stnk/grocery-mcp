@@ -449,6 +449,8 @@ The tests use stand-in adapters from `test/fixtures/`, so they need no credentia
 |---|---|
 | `src/index.js` | Entry point: starts the stores, then serves stdio or HTTP, and handles shutdown |
 | `src/app.js` | Builds an MCP server: tool listing with annotations, read-only filtering, call routing and instructions |
+| `src/sentinel.js`, `src/pi-gateway.js`, `src/catalog-rpc.js` | Read-only MCP and private catalog RPC |
+| `src/sentinel-backup.js` | SQLite online backup, encryption, verification and restore |
 | `src/http.js` | Stateless Streamable HTTP listener with health check, body limit, Host check and optional sign-in |
 | `src/auth.js` | Sign-in for the public listener: protected-resource metadata, the 401 challenge and JWT access-token checks |
 | `src/config.js` | Store definitions and adapter entry points |

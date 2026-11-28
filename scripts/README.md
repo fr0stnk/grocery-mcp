@@ -12,6 +12,7 @@ python3 -m unittest discover -s scripts/tests -v
 |---|---|
 | [`set_rami_levy_tokens.py`](set_rami_levy_tokens.py) | Saves Rami Levy session headers and cookie into `.env`, from a browser's **Copy as cURL** |
 | [`setup_openai_tunnel.py`](setup_openai_tunnel.py) | Saves the OpenAI tunnel ID and runtime key for the ChatGPT connection. Run it on the server. |
+| [`sentinel-backup.sh`](sentinel-backup.sh) | Schedule or run an encrypted SQLite backup to private SFTP and restore from it into an empty Sentinel volume. |
 | [`setup_deploy.py`](setup_deploy.py) | One-time setup for automatic deployment: GitHub environment, restricted deploy key, host key and credential copy. Run it from your computer. |
 | [`deploy_receiver.py`](deploy_receiver.py) | Applies a deployment on the server. It is the only command the deploy key may run. Python 3.8 compatible. |
 
@@ -129,3 +130,8 @@ python3 scripts/setup_deploy.py --host <ssh-host> --deploy-host <server-tailnet-
 4. It waits up to 4 minutes for `/health` and each tunnel's `/readyz`.
 
 On any failure it restores the backups and the previous commit and restarts the services. It never prints secret values. Its tests stub git and Docker.
+
+
+## Sentinel SQLite backup
+
+`sentinel-backup.sh backup` takes an online snapshot with the Sentinel CI image, sends an authenticated AES-256-GCM archive and its SHA-256 file to private SFTP, and keeps the newest configured number of archives in each location. The script uses a dedicated SSH configuration and strict host-key checking. `sentinel-backup.sh restore ARCHIVE` downloads both files, checks the hash, authentication and SQLite integrity, and installs the database only if the destination has no database. The [deployment guide](../deploy/README.md#sentinel-backup-and-restore) has the timer, paths and restore procedure.

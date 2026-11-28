@@ -43,7 +43,7 @@ export const STORE_DEFS = {
   },
 };
 
-function searchFor(def, env) {
+function searchFor(def, env, warn) {
   if (def.search.direct && env.GROCERY_SHUFERSAL_SEARCH !== 'adapter') {
     return {
       ...def.search,
@@ -57,7 +57,7 @@ function searchFor(def, env) {
           if (!results.length && tail && gs1Valid(query)) results = (await fetchShufersalSearch(tail[1], options)).filter((p) => p.code === `P_${tail[1]}`);
           return normalizeShufersalRaw(results).slice(0, limit);
         } catch (error) {
-          process.stderr.write(`[grocery] shufersal direct search failed (${error.message}); using the adapter's search\n`);
+          warn(`[grocery] shufersal direct search failed (${error.message}); using the adapter's search`);
           const items = await fallback();
           // After a timeout an empty answer is more likely the store struggling than a product it lacks.
           if (!items.length) throw new StoreError(`shufersal: no results from the adapter after the direct search failed (${error.message})`);
@@ -82,7 +82,7 @@ function searchFor(def, env) {
   };
 }
 
-export function createStores(env = process.env) {
+export function createStores(env = process.env, { warn = (message) => process.stderr.write(`${message}\n`) } = {}) {
   const ids = (env.GROCERY_STORES || Object.keys(STORE_DEFS).join(','))
     .split(',')
     .map((s) => s.trim())
@@ -97,7 +97,7 @@ export function createStores(env = process.env) {
       id,
       label: def.label,
       toolPrefix: def.toolPrefix,
-      search: searchFor(def, env),
+      search: searchFor(def, env, warn),
       // Rami Levy prices depend on the branch, so the branch is part of the cache key.
       cacheKey: id === 'rami-levy' ? env.RAMI_LEVY_STORE || '412' : '',
       annotations: def.annotations,

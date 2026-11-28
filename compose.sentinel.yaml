@@ -1,0 +1,41 @@
+x-runtime: &runtime
+  image: ${GROCERY_PINNED_IMAGE:?Use a GHCR digest or SHA tag}
+  init: true
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+
+services:
+  sentinel:
+    <<: *runtime
+    command: ["node", "src/sentinel.js"]
+    network_mode: host
+    restart: unless-stopped
+    environment:
+      GROCERY_PI_ADDRESS: ${GROCERY_PI_ADDRESS:?Set the Pi tailnet IPv4}
+      GROCERY_GATEWAY_PORT: ${GROCERY_GATEWAY_PORT:?Set the private port}
+      GROCERY_SENTINEL_PORT: ${GROCERY_SENTINEL_PORT:?Set the loopback port}
+    volumes:
+      - sqlite:/data/grocery
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:' + process.env.GROCERY_SENTINEL_PORT + '/health').then(r => { if (!r.ok) process.exitCode = 1; }).catch(() => { process.exitCode = 1; })"]
+      interval: 30s
+      timeout: 5s
+      start_period: 15s
+      retries: 3
+  backup:
+    <<: *runtime
+    profiles: [backup]
+    network_mode: none
+    entrypoint: ["node", "src/sentinel-backup.js"]
+    tmpfs:
+      - /tmp:mode=1777
+    volumes:
+      - sqlite:/data/grocery
+      - ${GROCERY_BACKUP_DIR:?Set the encrypted backup staging directory}:/backups
+    secrets: [backup_key]
+volumes:
+  sqlite:
+secrets:
+  backup_key:
+    file: ${GROCERY_BACKUP_KEY_FILE:?Set the path to the backup key}

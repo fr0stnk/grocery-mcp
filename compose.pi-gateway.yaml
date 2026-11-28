@@ -1,0 +1,36 @@
+services:
+  gateway:
+    image: ${GROCERY_PINNED_IMAGE:?Use a GHCR digest or SHA tag}
+    command: ["node", "src/pi-gateway.js"]
+    network_mode: host
+    init: true
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      GROCERY_PI_ADDRESS: ${GROCERY_PI_ADDRESS:?Set the Pi tailnet IPv4}
+      GROCERY_SENTINEL_ADDRESS: ${GROCERY_SENTINEL_ADDRESS:?Set the allowed Sentinel tailnet IPv4}
+      GROCERY_GATEWAY_PORT: ${GROCERY_GATEWAY_PORT:?Set the private port}
+      GROCERY_PI_MCP_PORT: ${GROCERY_PI_MCP_PORT:-8791}
+      RAMI_LEVY_STORE: ${RAMI_LEVY_STORE:?Set the branch used on Pi}
+      GROCERY_SHUFERSAL_SEARCH: ${GROCERY_SHUFERSAL_SEARCH:-direct}
+      GROCERY_RAMI_LEVY_SEARCH: ${GROCERY_RAMI_LEVY_SEARCH:-direct}
+      GROCERY_SHUFERSAL_DELIVERY_FEE: ${GROCERY_SHUFERSAL_DELIVERY_FEE:-}
+      GROCERY_SHUFERSAL_SERVICE_FEE: ${GROCERY_SHUFERSAL_SERVICE_FEE:-}
+      GROCERY_SHUFERSAL_MINIMUM_ORDER: ${GROCERY_SHUFERSAL_MINIMUM_ORDER:-}
+      GROCERY_RAMI_LEVY_DELIVERY_FEE: ${GROCERY_RAMI_LEVY_DELIVERY_FEE:-}
+      GROCERY_RAMI_LEVY_SERVICE_FEE: ${GROCERY_RAMI_LEVY_SERVICE_FEE:-}
+      GROCERY_RAMI_LEVY_MINIMUM_ORDER: ${GROCERY_RAMI_LEVY_MINIMUM_ORDER:-}
+    volumes:
+      - shufersal-session:/data/shufersal:ro
+    healthcheck:
+      test: ["CMD", "node", "-e", "const net = require('node:net'); const s = net.connect(+process.env.GROCERY_GATEWAY_PORT, process.env.GROCERY_PI_ADDRESS); s.on('connect', () => s.end()); s.on('error', () => process.exit(1))"]
+      interval: 30s
+      timeout: 3s
+      start_period: 15s
+      retries: 3
+volumes:
+  shufersal-session:
+    external: true
+    name: ${GROCERY_PI_SESSION_VOLUME:?Set the live Pi Shufersal volume name}
