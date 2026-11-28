@@ -182,6 +182,8 @@ test('signed-in MCP relay routes central preferences and the legacy store catalo
   assert.equal(body(await call('limited', 'shufersal_list_orders')).error.code, 'FORBIDDEN');
   assert.equal(body(await call('limited', 'search_all_stores', { query: 'חלב', stores: [shuf] })).error.code, 'FORBIDDEN');
   assert.equal(body(await call('shopper', 'shufersal_list_orders')).store, shuf);
+  const audit = central.prepare('SELECT user_id, store_account_id, outcome FROM audit_log WHERE tool = ?').get('shufersal_list_orders');
+  assert.deepEqual({ ...audit }, { user_id: 'shopper', store_account_id: scopes[shuf], outcome: 'ok' });
   assert.ok(body(await call('shopper', 'compare_basket', { source: { store: shuf } })).items.length);
   assert.ok(!(await call('shopper', 'save_preference', { name: 'milk', query: 'חלב' })).isError);
   assert.equal(body(await call('owner', 'list_preferences')).preferences.length, 0);

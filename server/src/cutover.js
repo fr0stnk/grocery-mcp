@@ -95,7 +95,7 @@ export function createPiPeerDispatcher({ db, stores, members, cartJournal, cartE
     if (!tools.some(tool => tool.name === params.name)) throw denied();
     if (params.name === ADD_BASKET_TOOL.name && !writable.includes(params.arguments.store)) throw denied();
 
-    const scopedMonitor = new AccountMonitor({ env: {} });
+    const scopedMonitor = new AccountMonitor({ env: { GROCERY_ACCOUNT_HTTP: monitor?.accountPage } });
     if (grants.has('rami-levy')) scopedMonitor.ramiTokenExpiry = monitor?.ramiTokenExpiry;
     return invoke(createGroceryServer(allowed, {
       readOnly: readOnly || isReadOnly(principal), userId: principal.userId, cartJournal, cartExecutor,
@@ -150,7 +150,21 @@ export function createSentinelPeerDispatcher({ db, history, requestPi }) {
 
     if (params && !here && !catalogNames.has(params.name)) {
       if (!tools.some(tool => tool.name === params.name)) throw denied();
-      return scopedSend('call', { params });
+      const started = Date.now();
+      const account = scope.find(a => params.name.startsWith(STORE_DEFS[a.store].toolPrefix)) ??
+        scope.find(a => a.store === params.arguments.store);
+      let outcome = 'unconfirmed';
+      try {
+        const result = await scopedSend('call', { params });
+        outcome = result.isError || result.content?.some(part => part.type === 'text' && /"ok"\s*:\s*false/.test(part.text)) ? 'error' : 'ok';
+        return result;
+      } finally {
+        try {
+          recordAudit(db, { userId: principal.userId, storeAccountId: account?.id, tool: params.name, outcome, durationMs: Date.now() - started });
+        } catch {
+          // An audit failure must not turn a confirmed cart write into an apparent failure.
+        }
+      }
     }
     if (params) rejectStores(params, scope);
     const allowedStores = new Set(scope.map(a => a.store));
