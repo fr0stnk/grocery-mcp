@@ -13,6 +13,7 @@ python3 -m unittest discover -s scripts/tests -v
 | [`set_rami_levy_tokens.py`](set_rami_levy_tokens.py) | Saves Rami Levy session headers and cookie into `.env`, from a browser's **Copy as cURL** |
 | [`setup_openai_tunnel.py`](setup_openai_tunnel.py) | Saves the OpenAI tunnel ID and runtime key for the ChatGPT connection. Run it on the server. |
 | [`sentinel-backup.sh`](sentinel-backup.sh) | Schedule or run an encrypted SQLite backup to private SFTP and restore from it into an empty Sentinel volume. |
+| [`central-write-guard.js`](../server/src/db/central-write-guard.js) | Inspect or apply the Pi central write guard with Node.js or the pinned Grocery image. See the [cutover procedure](../deploy/README.md#guard-the-pi-database-during-cutover). |
 | [`setup_deploy.py`](setup_deploy.py) | One-time setup for automatic deployment: GitHub environment, restricted deploy key, host key and credential copy. Run it from your computer. |
 | [`deploy_receiver.py`](deploy_receiver.py) | Applies a deployment on the server. It is the only command the deploy key may run. Python 3.8 compatible. |
 

@@ -387,6 +387,8 @@ Sentinel's `/health` reports the MCP build, SQLite migration and WAL mode, gatew
 
 `src/cutover.js` combines Sentinel's central preferences, price history, search and comparison with Pi's current adapter catalog, delivery and cart tools. Basket comparison uses the caller's Sentinel preferences, including when it reads order lines through Pi. Both stores and the legacy optional cart key remain available for an allowed caller. Pi owns store mutations and the cart journal. A keyed retry uses the same key and arguments. When a reply is lost for an unkeyed write, inspect the cart before submitting another addition. Central preferences and history still work during a store-peer outage, and `tools/list` returns the central tools during that outage. See the [opt-in setup](../deploy/README.md#authenticated-cutover-backend).
 
+The [central write guard](../deploy/README.md#guard-the-pi-database-during-cutover) is an explicit database operation. On the guarded Pi file, SQLite rejects central writes from any ordinary database connection. Existing reads, store session updates and cart journal writes still work. Enable the guard only after draining the former central writers.
+
 ## Configuration
 
 The adapters read their own variables, listed in the root `.env.example`. The server passes its full environment through to them. The server itself reads:

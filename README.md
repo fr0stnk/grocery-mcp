@@ -157,6 +157,8 @@ The Sentinel role runs the combined search, basket comparison and price history 
 
 The [private cutover backend](deploy/README.md#authenticated-cutover-backend) is a separate opt-in for rehearsing per-user preferences and the full store-tool catalog. The existing signed-in entry point on Pi can pass its verified caller to Sentinel over mutual TLS. Sentinel serves central tools and calls Pi for store operations using that caller's permissions.
 
+The [Pi central write guard](deploy/README.md#guard-the-pi-database-during-cutover) gives an agreed cutover a persistent SQLite boundary. It blocks changes to the Pi copy of central data and keeps local store sessions, carts, and the cart journal writable.
+
 ## Images and CI
 
 [`.github/workflows/tests.yml`](.github/workflows/tests.yml) runs on pushes and pull requests that change `server/` or `scripts/`, excluding Markdown. It has two jobs:

@@ -74,6 +74,28 @@ Leave `GROCERY_SENTINEL_BACKEND=0` at the current Pi ingress during rehearsal. E
 
 For a later agreed cutover, `GROCERY_SENTINEL_BACKEND=1` selects Sentinel only at Pi's existing signed-in MCP entry point. Local unauthenticated listeners and tunnels need their own trusted user binding before routing. The backend switch follows the separate data-ownership and write-drain procedure. To withdraw the backend before opening central writes, return the flag to `0` and recreate that Pi service with its previous pinned configuration. If Sentinel has written central data, first follow the reverse-import procedure for the working database.
 
+#### Guard the Pi database during cutover
+
+The guard persists in the source SQLite file and applies to existing and new connections. It protects users, identities, grants, preferences, delivery addresses, prices, audit rows, and store account identity and metadata. Existing store accounts can still update connection status, encrypted sessions, and verification fields. Local carts and their journal stay writable. The command supports Grocery schema migrations 1 through 3 and rejects incomplete guard state.
+
+For a rehearsal, use a disposable copy. In an agreed cutover, first drain the old ingress and in-flight store operations, stop the old central writers, and take the agreed snapshot. Run the command inside the pinned Grocery image from `/app/server` with the intended SQLite volume. These examples use a rehearsal database.
+
+```bash
+node src/db/central-write-guard.js status /data/grocery/rehearsal.db
+```
+
+```bash
+node src/db/central-write-guard.js lock /data/grocery/rehearsal.db
+```
+
+Check `locked: true` on the Pi copy and `locked: false` on the Sentinel copy before opening central writes on Sentinel. Import authorized rows into a migrated destination. A full SQLite backup of a guarded file also carries its triggers. Finish routing or disabling old Pi central writers before opening traffic. In particular, the legacy local MCP, the account page's profile and address actions, and the local sign-in identity updates use Pi SQLite in the standard deployment.
+
+For a return to Pi, first close central writes on Sentinel and preserve its final snapshot. With old writers still drained, unlock the Pi database, run the reverse import if required, verify the result, and only then reopen the Pi routes.
+
+```bash
+node src/db/central-write-guard.js unlock /data/grocery/rehearsal.db
+```
+
 ### Sentinel backup and restore
 
 The backup container uses the [SQLite Online Backup API](https://sqlite.org/backup.html) against the running WAL database. Plaintext snapshot files are transient in the container's tmpfs. Each snapshot passes SQLite integrity and foreign-key checks and leaves the container as AES-256-GCM ciphertext plus a SHA-256 file. The destination stores both together. Retention applies to completed archive pairs. Use a dedicated remote directory and a single timer per directory.
