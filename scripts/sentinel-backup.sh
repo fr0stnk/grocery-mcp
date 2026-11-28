@@ -36,7 +36,7 @@ sftp_run() {
 
 case ${1:-} in
   backup)
-    name=$("${compose[@]}" run --rm -T --no-deps backup snapshot)
+    name=$("${compose[@]}" run --rm -T --no-deps backup snapshot </dev/null)
     [[ $name =~ $name_pattern ]]
     # Keep the newest local archives even if this run cannot reach remote storage.
     for file in grocery-*.db.enc; do
@@ -61,7 +61,7 @@ case ${1:-} in
     chown --reference=. -- "$name.download" "$name.sha256.download"
     mv -- "$name.download" "$name"
     mv -- "$name.sha256.download" "$name.sha256"
-    "${compose[@]}" run --rm -T --no-deps backup restore "$name"
+    "${compose[@]}" run --rm -T --no-deps backup restore "$name" </dev/null
     ;;
   *)
     echo 'Usage: sentinel-backup.sh backup | restore ARCHIVE' >&2
