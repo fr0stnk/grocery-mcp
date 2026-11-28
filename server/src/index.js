@@ -7,6 +7,7 @@ import { AccountMonitor } from './accounts.js';
 import { createTokenVerifier, oauthConfig } from './auth.js';
 import { createGroceryServer } from './app.js';
 import { createStores } from './config.js';
+import { createPiPeerDispatcher, createSentinelRelay } from './cutover.js';
 import { createDelivery } from './delivery.js';
 import { PreferenceStore } from './preferences.js';
 import { bootstrap } from './db/bootstrap.js';
@@ -20,6 +21,7 @@ import { loadSession, refreshSession } from './db/sessions.js';
 import { jarExpiry, readCookieJar, writeCookieJar } from './shufersal-session.js';
 import { StoreError } from './normalize.js';
 import { tokenExpiry } from './accounts.js';
+import { createPeerClient, readPeerConfig, startPeer } from './peer.js';
 import { startAccountServer } from './web/account.js';
 import { PriceHistory, startTracker } from './history.js';
 import { recordSearchesWith, searchStore } from './search.js';
@@ -50,7 +52,10 @@ const delivery = createDelivery(process.env);
 const historyOff = /^(0|false|no|off)$/i.test(process.env.GROCERY_PRICE_HISTORY ?? '');
 // Fails at startup when sign-in is half configured, rather than serving the public listener without it.
 const oauth = oauthConfig(process.env);
-const members = oauth ? parseMembers(process.env.GROCERY_OAUTH_USERS) : null;
+const peer = readPeerConfig(process.env, 'pi');
+const routeSentinel = process.env.GROCERY_SENTINEL_BACKEND === '1';
+if (routeSentinel && (!peer || !oauth || !httpListen)) throw new Error('The Sentinel backend requires the signed-in HTTP entry point and a private peer');
+const members = oauth || peer ? parseMembers(process.env.GROCERY_OAUTH_USERS) : null;
 
 // The database holds people, store accounts, preferences, prices and the audit
 // log. If it cannot be opened, the server still runs on the older files.
@@ -175,6 +180,12 @@ async function shutdown(code = 0) {
 process.on('SIGINT', () => void shutdown(130));
 process.on('SIGTERM', () => void shutdown(143));
 
+if (peer) {
+  if (!people || !cartJournal) throw new Error('The private Pi peer needs the cart journal database');
+  await startPeer(peer, createPiPeerDispatcher({ db: people.db, stores, members, cartJournal, delivery, monitor, history, readOnly }));
+}
+const requestSentinel = routeSentinel ? createPeerClient(peer) : null;
+
 if (httpListen) {
   await startHttpServer({ ...httpListen, makeServer: () => createGroceryServer(stores, {
     readOnly, log, preferences, monitor, history, audit, delivery, cartJournal, userId: people?.ownerId,
@@ -194,7 +205,7 @@ if (httpListen) {
           return signIn(db, { issuer: oauth.issuer, subject: claims.sub, email }, { ownerId, ownerEmail: process.env.GROCERY_OWNER_EMAIL, members });
         },
       },
-      makeServer: (who) => createGroceryServer(stores, {
+      makeServer: (who) => requestSentinel ? createSentinelRelay(readOnly ? { ...who, readOnly: true } : who, requestSentinel) : createGroceryServer(stores, {
         readOnly: readOnly || who.role === 'viewer',
         log,
         preferences: new DbPreferenceStore(db, who.userId),

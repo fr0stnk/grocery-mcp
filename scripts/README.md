@@ -136,4 +136,6 @@ On any failure it restores the backups and the previous commit and restarts the 
 
 The backup job uses Sentinel's SQLite data volume. With the optional cart route enabled, the Rami Levy cart and its sync journal live on Pi. See the [two-host deployment guide](../deploy/README.md#private-sentinel-and-pi-deployment).
 
+For an authenticated cutover rehearsal, assign the candidate its own SQLite volume and backup project. The store executor, credentials and cart journal on Pi stay outside the Sentinel archive. See the [cutover backend setup](../deploy/README.md#authenticated-cutover-backend).
+
 `sentinel-backup.sh backup` takes an online snapshot with the Sentinel CI image, sends an authenticated AES-256-GCM archive and its SHA-256 file to private SFTP, and keeps the newest configured number of archives in each location. The script uses a dedicated SSH configuration and strict host-key checking. `sentinel-backup.sh restore ARCHIVE` downloads both files, checks the hash, authentication and SQLite integrity, and installs the database only if the destination has no database. The [deployment guide](../deploy/README.md#sentinel-backup-and-restore) has the timer, paths and restore procedure.

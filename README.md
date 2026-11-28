@@ -155,6 +155,8 @@ To use a single store's server without the combined server, run `docker compose 
 
 The Sentinel role runs the combined search, basket comparison and price history in a separate MCP on a loopback port. Its default mode is read-only. An opt-in allows keyed Rami Levy cart additions through the Pi gateway and the existing Pi cart journal. Both roles run the same pinned CI image in separate Compose projects. See the [Sentinel and Pi deployment guide](deploy/README.md#private-sentinel-and-pi-deployment) for setup, verification, encrypted off-host backups and rollback.
 
+The [private cutover backend](deploy/README.md#authenticated-cutover-backend) is a separate opt-in for rehearsing per-user preferences and the full store-tool catalog. The existing signed-in entry point on Pi can pass its verified caller to Sentinel over mutual TLS. Sentinel serves central tools and calls Pi for store operations using that caller's permissions.
+
 ## Images and CI
 
 [`.github/workflows/tests.yml`](.github/workflows/tests.yml) runs on pushes and pull requests that change `server/` or `scripts/`, excluding Markdown. It has two jobs:

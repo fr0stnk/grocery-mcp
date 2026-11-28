@@ -1,0 +1,13 @@
+# Overlay for compose.sentinel.yaml on Sentinel.
+services:
+  sentinel:
+    environment:
+      GROCERY_PI_ADDRESS: ${GROCERY_PI_ADDRESS:?Set the Pi tailnet IPv4}
+      GROCERY_SENTINEL_ADDRESS: ${GROCERY_SENTINEL_ADDRESS:?Set the Sentinel tailnet IPv4}
+      GROCERY_PI_PEER_PORT: ${GROCERY_PI_PEER_PORT:?Set the private Pi peer port}
+      GROCERY_SENTINEL_PEER_PORT: ${GROCERY_SENTINEL_PEER_PORT:?Set the private Sentinel peer port}
+      GROCERY_PEER_TLS_DIR: /run/grocery-peer
+    volumes:
+      - ${GROCERY_PEER_CERT_DIR:?Set the Sentinel certificate directory}:/run/grocery-peer:ro
+    healthcheck:
+      test: ["CMD", "node", "-e", "const s=require('node:net').connect(+process.env.GROCERY_SENTINEL_PEER_PORT, process.env.GROCERY_SENTINEL_ADDRESS); s.on('connect', () => s.end()); s.on('error', () => process.exit(1))"]

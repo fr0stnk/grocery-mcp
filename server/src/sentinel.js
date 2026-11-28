@@ -5,11 +5,13 @@ import { createGroceryServer } from './app.js';
 import { CATALOG_PATH, CATALOG_STORES, createCatalogClient, listenPort, tailnetAddress } from './catalog-rpc.js';
 import { CART_PATH, createCartClient } from './cart-rpc.js';
 import { STORE_DEFS } from './config.js';
+import { createSentinelPeerDispatcher } from './cutover.js';
 import { bootstrap } from './db/bootstrap.js';
 import { databaseFile, openDatabase } from './db/database.js';
 import { DbPreferenceStore } from './db/preferences.js';
 import { PriceHistory } from './history.js';
 import { startHttpServer } from './http.js';
+import { createPeerClient, readPeerConfig, startPeer } from './peer.js';
 import { recordSearchesWith } from './search.js';
 
 export async function startSentinel({ port, file, catalog, remoteCart = null }) {
@@ -63,7 +65,26 @@ export async function startSentinel({ port, file, catalog, remoteCart = null }) 
   }
 }
 
+export async function startSentinelPeer({ file, peer, requestPi = createPeerClient(peer) }) {
+  const db = await openDatabase(file);
+  const history = new PriceHistory(undefined, { db });
+  try {
+    const server = await startPeer(peer, createSentinelPeerDispatcher({ db, history, requestPi }));
+    recordSearchesWith(items => history.record(items));
+    server.on('close', () => {
+      recordSearchesWith(null);
+      db.close();
+    });
+    return server;
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+}
+
 export async function runSentinel(env) {
+  const peer = readPeerConfig(env, 'sentinel');
+  if (peer) return startSentinelPeer({ file: databaseFile(env), peer });
   const host = tailnetAddress(env.GROCERY_PI_ADDRESS);
   const gatewayPort = listenPort(env.GROCERY_GATEWAY_PORT);
   const port = listenPort(env.GROCERY_SENTINEL_PORT);

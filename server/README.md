@@ -381,6 +381,12 @@ Set `GROCERY_SENTINEL_RAMI_CART=1` on both private services to enable `add_baske
 
 Sentinel's `/health` reports the MCP build, SQLite migration and WAL mode, gateway reachability, and the Pi loopback MCP status. Local SQLite readiness determines the HTTP status. During a Pi outage, history by barcode or product ID remains available, cold searches show unavailable stores, and any stale prices carry the existing cache markers. The next catalog request reconnects once the path is restored. See the [two-host deployment guide](../deploy/README.md#private-sentinel-and-pi-deployment).
 
+### Authenticated cutover backend
+
+`src/peer.js` listens on a named tailnet IPv4 and verifies the other service using mutual TLS, a private CA, a pinned leaf certificate fingerprint and the actual peer IP. The Pi relay takes the identity from its authenticated MCP server factory. The private peers check the current user and intersect account grants by store and account ID. Pi also checks its configured member role and the account actually bound to the adapter. A viewer or an account grant with role `viewer` cannot mutate that account. The end user's bearer token stays at the existing ingress.
+
+`src/cutover.js` combines Sentinel's central preferences, price history, search and comparison with Pi's current adapter catalog, delivery and cart tools. Basket comparison uses the caller's Sentinel preferences, including when it reads order lines through Pi. Both stores and the legacy optional cart key remain available for an allowed caller. Pi owns store mutations and the cart journal. A keyed retry uses the same key and arguments. When a reply is lost for an unkeyed write, inspect the cart before submitting another addition. Central preferences and history still work during a store-peer outage, and `tools/list` returns the central tools during that outage. See the [opt-in setup](../deploy/README.md#authenticated-cutover-backend).
+
 ## Configuration
 
 The adapters read their own variables, listed in the root `.env.example`. The server passes its full environment through to them. The server itself reads:
