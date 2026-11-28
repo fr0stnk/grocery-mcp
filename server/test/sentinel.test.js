@@ -86,6 +86,7 @@ test('gateway validates the real peer, bounds requests and isolates failed store
   const url = httpUrl(gateway, CATALOG_PATH);
   const post = (body, opts) => fetch(url, { method: 'POST', headers, body: JSON.stringify(body), ...opts });
   assert.equal((await fetch(url)).status, 404);
+  assert.equal((await fetch(httpUrl(gateway, '/cart/v1'), { method: 'POST', headers, body: '{}' })).status, 404);
   assert.equal((await post(health, { headers: { 'content-type': 'text/plain' } })).status, 415);
   assert.equal((await post([{ ...known, path: '/mcp' }])).status, 400);
   assert.equal((await post(null, { body: '{bad' })).status, 400);

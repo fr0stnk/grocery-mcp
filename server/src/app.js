@@ -5,6 +5,7 @@ import { ACCOUNT_TOOL, AccountMonitor } from './accounts.js';
 import { BASKET_TOOL, CATALOG_BASKET_TOOL, compareBasket } from './basket.js';
 import { ADD_BASKET_TOOL, addBasketToCart, parseCartRequest } from './order.js';
 import { KEY_SCHEMA, RAMI_ADDS, RAMI_CART_WRITES, normalizeRamiArgs, requestKey } from './cart-args.js';
+import { SENTINEL_ADD_BASKET_TOOL } from './cart-rpc.js';
 import { cartErrorResult, cartJournalUnavailable } from './db/cart-syncs.js';
 import { cartJson, executeRamiCart } from './rami-cart.js';
 import { PREFERENCE_TOOLS, runPreferenceTool } from './preferences.js';
@@ -14,7 +15,7 @@ import { BUILD, FULL_VERSION } from './version.js';
 
 const FORWARD_TIMEOUT_MS = 110_000;
 
-export function buildInstructions(stores, { readOnly, catalogOnly = false }) {
+export function buildInstructions(stores, { readOnly, catalogOnly = false, remoteCart = null }) {
   return [
     'Grocery tools for two Israeli supermarkets: Shufersal and Rami Levy.',
     'Use search_all_stores to compare prices of one product type across stores. Identical products are matched by barcode in sameProduct; compare the rest by name, size and pricePerUnit, and say which items you treat as equivalent.',
@@ -25,7 +26,8 @@ export function buildInstructions(stores, { readOnly, catalogOnly = false }) {
     'Household preferences: list_preferences shows saved products (for example "milk" pinned to an exact barcode). Use them for "the usual milk" or "our usual basket" (compare_basket with usual: true).' +
       (catalogOnly ? '' : ' When the user picks a product they want again, offer to save it with save_preference, using its barcode.'),
     'Language: users may write in Hebrew, Russian or English, and both store catalogs are in Hebrew. Search with Hebrew terms: use Hebrew requests as written, and translate Russian or English ones first (молоко / milk → חלב, яйца / eggs → ביצים, творог → קוטג\' or גבינה לבנה). If a search returns nothing, retry with a shorter or more common Hebrew term or a synonym before saying it is unavailable. Answer in the user\'s language. Show each product\'s Hebrew name as returned, with a short translation unless the user writes Hebrew, and prices in ₪.',
-    catalogOnly ? 'This read-only server provides catalog search, basket comparison, account status, price history and saved preferences.' : readOnly
+    remoteCart ? 'This server can add to Rami Levy through Pi with an idempotency_key. Reuse the same key and arguments if the reply is interrupted.' :
+      catalogOnly ? 'This read-only server provides catalog search, basket comparison, account status, price history and saved preferences.' : readOnly
       ? 'This server is read-only: searching, carts, orders and status can be viewed, but nothing can be added, changed or removed.'
       : 'Each store keeps its own cart. Store tools are prefixed shufersal_ and rami_levy_. None of them can check out or pay.',
     ...stores.filter((s) => s.instructions).map((s) => `${s.label} tools:\n${s.instructions.trim()}`),
@@ -109,9 +111,9 @@ async function topIds(stores, query) {
 }
 
 /** The server's own tools with their handlers; write tools are left out in read-only mode. */
-function ownTools(stores, preferences, monitor, { readOnly, history, delivery, catalogOnly }) {
+function ownTools(stores, preferences, monitor, { readOnly, history, delivery, catalogOnly, remoteCart }) {
   const tools = [
-    [SERVER_INFO_TOOL, () => serverInfo(stores, { readOnly })],
+    [SERVER_INFO_TOOL, () => serverInfo(stores, { readOnly: readOnly && !remoteCart })],
     [ACCOUNT_TOOL, () => monitor.status(stores)],
     [SEARCH_TOOL, (args) => searchAllStores(stores, args)],
     [catalogOnly ? CATALOG_BASKET_TOOL : BASKET_TOOL, (args) => compareBasket(stores, args, { preferences, delivery, catalogOnly })],
@@ -119,7 +121,9 @@ function ownTools(stores, preferences, monitor, { readOnly, history, delivery, c
     ...PREFERENCE_TOOLS.map((tool) => [tool, (args) => runPreferenceTool(preferences, tool.name, args)]),
     ...(history ? [[PRICE_HISTORY_TOOL, (args) => priceHistory(history, args, { preferences, findIds: (q) => topIds(stores, q) })]] : []),
   ];
-  return new Map(tools.filter(([tool]) => !readOnly || tool.annotations?.readOnlyHint === true).map(([tool, run]) => [tool.name, { tool, run }]));
+  const visible = new Map(tools.filter(([tool]) => !readOnly || tool.annotations?.readOnlyHint === true).map(([tool, run]) => [tool.name, { tool, run }]));
+  if (remoteCart) visible.set(ADD_BASKET_TOOL.name, { tool: SENTINEL_ADD_BASKET_TOOL });
+  return visible;
 }
 
 /** Feeds search and basket outcomes to the monitor and attaches its warnings to the result. */
@@ -136,7 +140,7 @@ function withAccountWarnings(name, result, monitor) {
 
 export function createGroceryServer(stores, {
   readOnly = false, log = () => {}, preferences = null, monitor = new AccountMonitor(), history = null, audit = () => {}, delivery = null,
-  cartJournal = null, userId = null, cartExecutor = executeRamiCart, catalogOnly = false,
+  cartJournal = null, userId = null, cartExecutor = executeRamiCart, catalogOnly = false, remoteCart = null,
 } = {}) {
   const record = (entry) => {
     try {
@@ -147,7 +151,7 @@ export function createGroceryServer(stores, {
   };
   const server = new Server(
     { name: 'grocery-mcp', version: FULL_VERSION },
-    { capabilities: { tools: { listChanged: true } }, instructions: buildInstructions(stores, { readOnly, catalogOnly }) },
+    { capabilities: { tools: { listChanged: true } }, instructions: buildInstructions(stores, { readOnly, catalogOnly, remoteCart }) },
   );
 
   const runCart = (store, operation, key, args, run) => {
@@ -157,6 +161,7 @@ export function createGroceryServer(stores, {
   };
 
   async function callOwn(name, args, own) {
+    if (name === ADD_BASKET_TOOL.name && remoteCart) return remoteCart(args);
     if (name === ADD_BASKET_TOOL.name && args.store === 'rami-levy' && !args.dry_run) {
       const key = requestKey(args, true);
       const normalized = { store: args.store, dry_run: false, items: parseCartRequest(args) };
@@ -174,7 +179,7 @@ export function createGroceryServer(stores, {
     await server.sendToolListChanged().catch(() => {});
   }
 
-  const tools = ownTools(stores, preferences, monitor, { readOnly, history, delivery, catalogOnly });
+  const tools = ownTools(stores, preferences, monitor, { readOnly, history, delivery, catalogOnly, remoteCart });
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
     tools: [...[...tools.values()].map((t) => t.tool), ...[...forwardedTools(stores, { readOnly }).values()].map((r) => r.listed)],
   }));
@@ -206,7 +211,9 @@ export function createGroceryServer(stores, {
     const route = forwardedTools(stores, { readOnly }).get(name);
     if (!route) {
       const hidden = readOnly && (forwardedTools(stores, { readOnly: false }).has(name) || ownTools(stores, preferences, monitor, { readOnly: false, history, delivery, catalogOnly }).has(name));
-      const text = hidden ? `${name} changes data and this server is read-only.` : `Unknown tool: ${name}`;
+      const text = hidden
+        ? `${name} changes data and ${remoteCart ? 'this server only allows Rami Levy additions through Pi' : 'this server is read-only'}.`
+        : `Unknown tool: ${name}`;
       return { isError: true, content: [{ type: 'text', text }] };
     }
     const started = Date.now();

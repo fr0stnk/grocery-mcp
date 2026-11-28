@@ -373,9 +373,11 @@ With `GROCERY_HTTP=127.0.0.1:8791`, the server listens at `http://127.0.0.1:8791
 
 ### Private Sentinel mode
 
-`src/sentinel.js` runs the same MCP protocol on loopback with `server_info`, `account_status`, `search_all_stores`, `compare_basket`, `list_preferences`, and `price_history`. Basket matching, the search cache, and price observations stay on Sentinel. The basket tool accepts catalog items and saved preferences. Shopping history and store cart tools are available through the regular Pi MCP.
+`src/sentinel.js` runs the same MCP protocol on loopback with `server_info`, `account_status`, `search_all_stores`, `compare_basket`, `list_preferences`, and `price_history`. Basket matching, the search cache, and price observations stay on Sentinel. The basket tool accepts catalog items and saved preferences. The regular Pi MCP provides shopping history and the full set of store cart tools.
 
 `src/pi-gateway.js` serves `POST /catalog/v1` on the Pi's tailnet address. It checks the TCP peer and accepts batches of up to 16 lookup, delivery, account summary, or health operations. The gateway limits bodies to 16 KiB and lookup strings to 256 characters, with up to four batches and eight operations in progress. It has a 32-second deadline for validated batches. Adapter fallback and account status use three allowlisted tools on the Pi's loopback MCP. Account status reports store state, login flags, and generic warnings.
+
+Set `GROCERY_SENTINEL_RAMI_CART=1` on both private services to enable `add_basket_to_cart` for Rami Levy through `POST /cart/v1`. A real addition requires an `idempotency_key`; previews can omit it. The route accepts one validated request body up to 64 KiB and uses the same peer check as the catalog. Pi's regular MCP uses its existing account, cart and journal. If the reply is lost between Sentinel and Pi, `CART_SYNC_UNCONFIRMED` tells the client to repeat the exact arguments with the same key. Pi's journal replays the saved result or returns the relevant journal error. Preference writes remain disabled on Sentinel.
 
 Sentinel's `/health` reports the MCP build, SQLite migration and WAL mode, gateway reachability, and the Pi loopback MCP status. Local SQLite readiness determines the HTTP status. During a Pi outage, history by barcode or product ID remains available, cold searches show unavailable stores, and any stale prices carry the existing cache markers. The next catalog request reconnects once the path is restored. See the [two-host deployment guide](../deploy/README.md#private-sentinel-and-pi-deployment).
 
@@ -457,7 +459,7 @@ The tests use stand-in adapters from `test/fixtures/`, so they need no credentia
 |---|---|
 | `src/index.js` | Entry point: starts the stores, then serves stdio or HTTP, and handles shutdown |
 | `src/app.js` | Builds an MCP server: tool listing with annotations, read-only filtering, call routing and instructions |
-| `src/sentinel.js`, `src/pi-gateway.js`, `src/catalog-rpc.js` | Read-only MCP and private catalog RPC |
+| `src/sentinel.js`, `src/pi-gateway.js`, `src/catalog-rpc.js`, `src/cart-rpc.js` | Private MCP and dedicated catalog and keyed cart RPC |
 | `src/sentinel-backup.js` | SQLite online backup, encryption, verification and restore |
 | `src/http.js` | Stateless Streamable HTTP listener with health check, body limit, Host check and optional sign-in |
 | `src/auth.js` | Sign-in for the public listener: protected-resource metadata, the 401 challenge and JWT access-token checks |

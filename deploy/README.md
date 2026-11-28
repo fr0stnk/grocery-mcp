@@ -60,6 +60,8 @@ curl --fail --silent --show-error -H 'Content-Type: application/json' --data '[{
 
 For a failed gateway check, inspect `docker compose ps` and `docker compose logs --tail 50 gateway` using the Pi project arguments, then check tailnet routing and the Pi's regular local `/health`. The Sentinel Compose service accepts local history requests while the Pi is unreachable. Both services use Docker's `unless-stopped` restart policy.
 
+For keyed Rami Levy additions, set `GROCERY_SENTINEL_RAMI_CART=1` in both private projects and recreate the gateway first, then Sentinel. Check `ramiCart: true` locally and under `pi` in Sentinel's `/health`. Sentinel lists `add_basket_to_cart` for `rami-levy` and `server_info` reports `readOnly: false`. A real addition requires an idempotency key. After a lost response, send the same request with the same key. The regular Pi MCP owns the cart and the replay journal. Set the flag back to `0` on both projects and recreate them to withdraw write access.
+
 To update, check out the intended revision in both extra projects, change the pinned image in each environment file, then repeat `pull`, `up -d` and the health checks, starting with the gateway. A previous compatible image can be restored with its previous configuration. Use a fresh volume restored from backup when downgrading across an incompatible SQLite migration. To stop the extra services, disable the Sentinel backup timer, then run `docker compose down` with the arguments for each extra project. Keep the named volume and external Shufersal volume by omitting `--volumes`. Production release tags invoke the separate standard Pi workflow.
 
 ### Sentinel backup and restore

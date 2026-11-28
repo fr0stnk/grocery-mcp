@@ -15,6 +15,7 @@ services:
       GROCERY_PI_ADDRESS: ${GROCERY_PI_ADDRESS:?Set the Pi tailnet IPv4}
       GROCERY_GATEWAY_PORT: ${GROCERY_GATEWAY_PORT:?Set the private port}
       GROCERY_SENTINEL_PORT: ${GROCERY_SENTINEL_PORT:?Set the loopback port}
+      GROCERY_SENTINEL_RAMI_CART: ${GROCERY_SENTINEL_RAMI_CART:-0}
     volumes:
       - sqlite:/data/grocery
     healthcheck:

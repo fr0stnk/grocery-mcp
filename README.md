@@ -153,7 +153,7 @@ To use a single store's server without the combined server, run `docker compose 
 
 ## Private two-host deployment
 
-The Sentinel role runs the combined search, basket comparison and price history in a separate read-only MCP on a loopback port. The Pi catalog gateway sends store requests from the Pi and uses the existing Pi adapters for fallback and account status. Both roles run the same pinned CI image in separate Compose projects. See the [Sentinel and Pi deployment guide](deploy/README.md#private-sentinel-and-pi-deployment) for setup, verification, encrypted off-host backups and rollback.
+The Sentinel role runs the combined search, basket comparison and price history in a separate MCP on a loopback port. Its default mode is read-only. An opt-in allows keyed Rami Levy cart additions through the Pi gateway and the existing Pi cart journal. Both roles run the same pinned CI image in separate Compose projects. See the [Sentinel and Pi deployment guide](deploy/README.md#private-sentinel-and-pi-deployment) for setup, verification, encrypted off-host backups and rollback.
 
 ## Images and CI
 
@@ -249,7 +249,7 @@ docker compose up -d         # only for long-running services such as grocery-ht
 | [`deploy/`](deploy/README.md) | The nginx example for the public sign-in URL and Pocket ID |
 | `Dockerfile`, `compose.yaml` | Images and services for `grocery`, `rami-levy` and `shufersal` |
 | `.github/workflows/` | Tests, and multi-platform image publishing |
-| `compose.sentinel.yaml`, `compose.pi-gateway.yaml` | Private read-only MCP, SQLite backup and Pi catalog gateway |
+| `compose.sentinel.yaml`, `compose.pi-gateway.yaml` | Private MCP, SQLite backup and Pi gateway for catalog and optional keyed cart additions |
 | `compose.tunnel.yaml` | Optional `grocery-http` and `tunnel` services for ChatGPT, and `pocket-id` under the `auth` profile |
 | `.env.example` | Every credential and setting, with placeholders |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md), [`SECURITY.md`](SECURITY.md) | Development setup and checks, and how to report vulnerabilities |

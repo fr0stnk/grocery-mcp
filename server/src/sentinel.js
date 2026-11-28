@@ -3,6 +3,7 @@ import { pathToFileURL } from 'node:url';
 import { AccountMonitor } from './accounts.js';
 import { createGroceryServer } from './app.js';
 import { CATALOG_PATH, CATALOG_STORES, createCatalogClient, listenPort, tailnetAddress } from './catalog-rpc.js';
+import { CART_PATH, createCartClient } from './cart-rpc.js';
 import { STORE_DEFS } from './config.js';
 import { bootstrap } from './db/bootstrap.js';
 import { databaseFile, openDatabase } from './db/database.js';
@@ -11,7 +12,7 @@ import { PriceHistory } from './history.js';
 import { startHttpServer } from './http.js';
 import { recordSearchesWith } from './search.js';
 
-export async function startSentinel({ port, file, catalog }) {
+export async function startSentinel({ port, file, catalog, remoteCart = null }) {
   const db = await openDatabase(file);
   try {
     const { owner } = bootstrap(db, { env: {}, storeIds: [], dataDir: path.dirname(file) });
@@ -36,7 +37,7 @@ export async function startSentinel({ port, file, catalog }) {
     const server = await startHttpServer({
       host: '127.0.0.1', port,
       makeServer: () => createGroceryServer(stores, {
-        readOnly: true, catalogOnly: true, monitor, preferences, history,
+        readOnly: true, catalogOnly: true, monitor, preferences, history, remoteCart,
         delivery: store => catalog.request({ kind: 'delivery', store }),
       }),
       health: async () => {
@@ -47,7 +48,7 @@ export async function startSentinel({ port, file, catalog }) {
         } catch {
           sqlite = { ok: false };
         }
-        return { ok: sqlite.ok, mcp: true, sqlite, pi: await catalog.health() };
+        return { ok: sqlite.ok, mcp: true, sqlite, pi: await catalog.health(), ...(remoteCart ? { ramiCart: true } : {}) };
       },
     });
     recordSearchesWith(items => history.record(items));
@@ -66,10 +67,12 @@ export async function runSentinel(env) {
   const host = tailnetAddress(env.GROCERY_PI_ADDRESS);
   const gatewayPort = listenPort(env.GROCERY_GATEWAY_PORT);
   const port = listenPort(env.GROCERY_SENTINEL_PORT);
-  const catalog = createCatalogClient('http://' + host + ':' + gatewayPort + CATALOG_PATH);
-  await startSentinel({ port, file: databaseFile(env), catalog });
+  const gateway = 'http://' + host + ':' + gatewayPort;
+  const catalog = createCatalogClient(gateway + CATALOG_PATH);
+  const remoteCart = env.GROCERY_SENTINEL_RAMI_CART === '1' ? createCartClient(gateway + CART_PATH) : null;
+  await startSentinel({ port, file: databaseFile(env), catalog, remoteCart });
   void catalog.health();
-  console.log('[grocery] Sentinel read-only MCP ready');
+  console.log('[grocery] Sentinel MCP ready' + (remoteCart ? ' with Rami Levy cart additions through Pi' : ' in read-only mode'));
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await runSentinel(process.env);
