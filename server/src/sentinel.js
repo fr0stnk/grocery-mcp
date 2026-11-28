@@ -36,7 +36,7 @@ export async function startSentinel({ port, file, catalog }) {
     const server = await startHttpServer({
       host: '127.0.0.1', port,
       makeServer: () => createGroceryServer(stores, {
-        readOnly: true, monitor, preferences, history,
+        readOnly: true, catalogOnly: true, monitor, preferences, history,
         delivery: store => catalog.request({ kind: 'delivery', store }),
       }),
       health: async () => {

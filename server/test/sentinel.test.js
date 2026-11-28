@@ -134,12 +134,15 @@ test('Sentinel exposes six read tools, keeps local prices offline and reconnects
   assert.equal(firstHealth.sqlite.journalMode, 'wal');
   assert.equal(firstHealth.pi.reachable, true);
   assert.equal((await rpc('initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'test', version: '1' } })).serverInfo.name, 'grocery-mcp');
-  assert.deepEqual((await rpc('tools/list')).tools.map(t => t.name).sort(), [
+  const { tools } = await rpc('tools/list');
+  assert.deepEqual(tools.map(t => t.name).sort(), [
     'account_status', 'compare_basket', 'list_preferences', 'price_history', 'search_all_stores', 'server_info',
   ]);
   assert.equal((await data('server_info')).commit, firstHealth.commit);
   assert.equal((await call('add_basket_to_cart', {})).isError, true);
   assert.equal((await call('save_preference', {})).isError, true);
+  assert.equal('source' in tools.find(tool => tool.name === 'compare_basket').inputSchema.properties, false);
+  assert.equal((await call('compare_basket', { source: { store: 'shufersal' } })).isError, true);
   assert.equal((await data('account_status')).stores.shufersal.state, 'ok');
   assert.equal((await data('search_all_stores', { query: 'חלב' })).results.length, 2);
   assert.ok(batches.some(ops => ops.filter(op => op.kind === 'lookup').length === 2));

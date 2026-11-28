@@ -2,7 +2,7 @@
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { ACCOUNT_TOOL, AccountMonitor } from './accounts.js';
-import { BASKET_TOOL, compareBasket } from './basket.js';
+import { BASKET_TOOL, CATALOG_BASKET_TOOL, compareBasket } from './basket.js';
 import { ADD_BASKET_TOOL, addBasketToCart, parseCartRequest } from './order.js';
 import { KEY_SCHEMA, RAMI_ADDS, RAMI_CART_WRITES, normalizeRamiArgs, requestKey } from './cart-args.js';
 import { cartErrorResult, cartJournalUnavailable } from './db/cart-syncs.js';
@@ -14,16 +14,18 @@ import { BUILD, FULL_VERSION } from './version.js';
 
 const FORWARD_TIMEOUT_MS = 110_000;
 
-export function buildInstructions(stores, { readOnly }) {
+export function buildInstructions(stores, { readOnly, catalogOnly = false }) {
   return [
     'Grocery tools for two Israeli supermarkets: Shufersal and Rami Levy.',
     'Use search_all_stores to compare prices of one product type across stores. Identical products are matched by barcode in sameProduct; compare the rest by name, size and pricePerUnit, and say which items you treat as equivalent.',
-    'For a shopping list, use compare_basket with all items at once: it returns each store\'s total, missing items, a fair comparison over items both stores have, and the split total. Mention items where identical is false. Quote totals with delivery (totalWithDelivery, overall.withDelivery), and say when a store\'s basket is below its minimum order. To order, show the chosen store\'s list and pass its offers to add_basket_to_cart in one call instead of adding items one by one.',
+    'For a shopping list, use compare_basket with all items at once: it returns each store\'s total, missing items, a fair comparison over items both stores have, and the split total. Mention items where identical is false. Quote totals with delivery (totalWithDelivery, overall.withDelivery), and say when a store\'s basket is below its minimum order.' +
+      (catalogOnly ? '' : ' To order, show the chosen store\'s list and pass its offers to add_basket_to_cart in one call instead of adding items one by one.'),
     'For questions about which version or commit is running, use server_info.',
     'Logins: when a result carries accountWarnings, tell the user in one short sentence and offer account_status for details and how to renew.',
-    'Household preferences: list_preferences shows saved products (for example "milk" pinned to an exact barcode). Use them for "the usual milk" or "our usual basket" (compare_basket with usual: true). When the user picks a product they want again, offer to save it with save_preference, using its barcode.',
+    'Household preferences: list_preferences shows saved products (for example "milk" pinned to an exact barcode). Use them for "the usual milk" or "our usual basket" (compare_basket with usual: true).' +
+      (catalogOnly ? '' : ' When the user picks a product they want again, offer to save it with save_preference, using its barcode.'),
     'Language: users may write in Hebrew, Russian or English, and both store catalogs are in Hebrew. Search with Hebrew terms: use Hebrew requests as written, and translate Russian or English ones first (молоко / milk → חלב, яйца / eggs → ביצים, творог → קוטג\' or גבינה לבנה). If a search returns nothing, retry with a shorter or more common Hebrew term or a synonym before saying it is unavailable. Answer in the user\'s language. Show each product\'s Hebrew name as returned, with a short translation unless the user writes Hebrew, and prices in ₪.',
-    readOnly
+    catalogOnly ? 'This read-only server provides catalog search, basket comparison, account status, price history and saved preferences.' : readOnly
       ? 'This server is read-only: searching, carts, orders and status can be viewed, but nothing can be added, changed or removed.'
       : 'Each store keeps its own cart. Store tools are prefixed shufersal_ and rami_levy_. None of them can check out or pay.',
     ...stores.filter((s) => s.instructions).map((s) => `${s.label} tools:\n${s.instructions.trim()}`),
@@ -107,12 +109,12 @@ async function topIds(stores, query) {
 }
 
 /** The server's own tools with their handlers; write tools are left out in read-only mode. */
-function ownTools(stores, preferences, monitor, { readOnly, history, delivery = null }) {
+function ownTools(stores, preferences, monitor, { readOnly, history, delivery, catalogOnly }) {
   const tools = [
     [SERVER_INFO_TOOL, () => serverInfo(stores, { readOnly })],
     [ACCOUNT_TOOL, () => monitor.status(stores)],
     [SEARCH_TOOL, (args) => searchAllStores(stores, args)],
-    [BASKET_TOOL, (args) => compareBasket(stores, args, { preferences, delivery })],
+    [catalogOnly ? CATALOG_BASKET_TOOL : BASKET_TOOL, (args) => compareBasket(stores, args, { preferences, delivery, catalogOnly })],
     [ADD_BASKET_TOOL, (args) => addBasketToCart(stores, args, { history })],
     ...PREFERENCE_TOOLS.map((tool) => [tool, (args) => runPreferenceTool(preferences, tool.name, args)]),
     ...(history ? [[PRICE_HISTORY_TOOL, (args) => priceHistory(history, args, { preferences, findIds: (q) => topIds(stores, q) })]] : []),
@@ -134,7 +136,7 @@ function withAccountWarnings(name, result, monitor) {
 
 export function createGroceryServer(stores, {
   readOnly = false, log = () => {}, preferences = null, monitor = new AccountMonitor(), history = null, audit = () => {}, delivery = null,
-  cartJournal = null, userId = null, cartExecutor = executeRamiCart,
+  cartJournal = null, userId = null, cartExecutor = executeRamiCart, catalogOnly = false,
 } = {}) {
   const record = (entry) => {
     try {
@@ -145,7 +147,7 @@ export function createGroceryServer(stores, {
   };
   const server = new Server(
     { name: 'grocery-mcp', version: FULL_VERSION },
-    { capabilities: { tools: { listChanged: true } }, instructions: buildInstructions(stores, { readOnly }) },
+    { capabilities: { tools: { listChanged: true } }, instructions: buildInstructions(stores, { readOnly, catalogOnly }) },
   );
 
   const runCart = (store, operation, key, args, run) => {
@@ -172,13 +174,14 @@ export function createGroceryServer(stores, {
     await server.sendToolListChanged().catch(() => {});
   }
 
+  const tools = ownTools(stores, preferences, monitor, { readOnly, history, delivery, catalogOnly });
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
-    tools: [...[...ownTools(stores, preferences, monitor, { readOnly, history, delivery }).values()].map((t) => t.tool), ...[...forwardedTools(stores, { readOnly }).values()].map((r) => r.listed)],
+    tools: [...[...tools.values()].map((t) => t.tool), ...[...forwardedTools(stores, { readOnly }).values()].map((r) => r.listed)],
   }));
 
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
     const { name, arguments: args = {} } = request.params;
-    const own = ownTools(stores, preferences, monitor, { readOnly, history, delivery }).get(name);
+    const own = tools.get(name);
     if (own) {
       const started = Date.now();
       try {
@@ -202,7 +205,7 @@ export function createGroceryServer(stores, {
 
     const route = forwardedTools(stores, { readOnly }).get(name);
     if (!route) {
-      const hidden = readOnly && (forwardedTools(stores, { readOnly: false }).has(name) || ownTools(stores, preferences, monitor, { readOnly: false, history, delivery }).has(name));
+      const hidden = readOnly && (forwardedTools(stores, { readOnly: false }).has(name) || ownTools(stores, preferences, monitor, { readOnly: false, history, delivery, catalogOnly }).has(name));
       const text = hidden ? `${name} changes data and this server is read-only.` : `Unknown tool: ${name}`;
       return { isError: true, content: [{ type: 'text', text }] };
     }

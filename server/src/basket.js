@@ -6,6 +6,11 @@ const MAX_ITEMS = 40;
 const MAX_SOURCE_LINES = 80;
 const round = (n) => Math.round(n * 100) / 100;
 
+const ORDER_SOURCE_DESCRIPTION =
+  'To price a past order in every store ("what would last week\'s order cost at Rami Levy?"), pass source: {store, order: "latest" or an order code}; ' +
+  'its lines are matched by barcode where possible, otherwise by name (matchedBy: "name", so say the product may differ), with weighed quantities in kilograms. ' +
+  'To order, pass the chosen store\'s offers to add_basket_to_cart.';
+
 export const BASKET_TOOL = {
   name: 'compare_basket',
   title: 'Compare a shopping basket',
@@ -27,10 +32,7 @@ export const BASKET_TOOL = {
     '(quantity ÷ packWeightKg, rounded, half up, at least 1), packWeightKg and packPrice, and add_basket_to_cart takes packs as their quantity. ' +
     'A store with nothing of the requested count or size has the item missing, and the closest product it has is in items[].nearest.<store> (productId, name, count or size, price, pricePerUnit): it is in no total, so ask the user before using it. ' +
     'A multipack of the requested size (6×1.5 L for 1.5 ליטר) is offered only when nothing single is, marked unrequested on the offer and the item. Items may name a saved household preference instead of a query, ' +
-    'and usual: true adds every preference in the usual basket. ' +
-    'To price a past order in every store ("what would last week\'s order cost at Rami Levy?"), pass source: {store, order: "latest" or an order code}; ' +
-    'its lines are matched by barcode where possible, otherwise by name (matchedBy: "name", so say the product may differ), with weighed quantities in kilograms. ' +
-    'To order, pass the chosen store\'s offers to add_basket_to_cart.',
+    'and usual: true adds every preference in the usual basket. ' + ORDER_SOURCE_DESCRIPTION,
   annotations: { readOnlyHint: true, openWorldHint: true },
   inputSchema: {
     type: 'object',
@@ -69,6 +71,13 @@ export const BASKET_TOOL = {
     },
     additionalProperties: false,
   },
+};
+
+const { items, stores, usual } = BASKET_TOOL.inputSchema.properties;
+export const CATALOG_BASKET_TOOL = {
+  ...BASKET_TOOL,
+  description: BASKET_TOOL.description.slice(0, -ORDER_SOURCE_DESCRIPTION.length).trimEnd(),
+  inputSchema: { ...BASKET_TOOL.inputSchema, properties: { items, stores, usual } },
 };
 
 function usable(list) {
@@ -581,7 +590,8 @@ async function relevantHit(store, query, opts) {
   return { ...hit, value: items };
 }
 
-export async function compareBasket(stores, args = {}, { timeoutMs = 45_000, cache = searchCache, preferences = null, delivery = null } = {}) {
+export async function compareBasket(stores, args = {}, { timeoutMs = 45_000, cache = searchCache, preferences = null, delivery = null, catalogOnly = false } = {}) {
+  if (catalogOnly && Object.hasOwn(args, 'source')) throw new StoreError('Past orders are unavailable on the catalog server', 'INVALID_ARGUMENT');
   const selected = selectStores(stores, args.stores);
   const terms = delivery ? deliveryLookup(selected, delivery) : null;
   const fromOrder = args.source ? await sourceItems(stores, args.source) : null;

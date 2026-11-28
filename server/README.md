@@ -371,6 +371,14 @@ With `GROCERY_HTTP=127.0.0.1:8791`, the server listens at `http://127.0.0.1:8791
 
 `../compose.tunnel.yaml` runs this mode as the `grocery-http` service for ChatGPT. See [`../tunnel/README.md`](../tunnel/README.md).
 
+### Private Sentinel mode
+
+`src/sentinel.js` runs the same MCP protocol on loopback with `server_info`, `account_status`, `search_all_stores`, `compare_basket`, `list_preferences`, and `price_history`. Basket matching, the search cache, and price observations stay on Sentinel. The basket tool accepts catalog items and saved preferences. Shopping history and store cart tools are available through the regular Pi MCP.
+
+`src/pi-gateway.js` serves `POST /catalog/v1` on the Pi's tailnet address. It checks the TCP peer and accepts batches of up to 16 lookup, delivery, account summary, or health operations. The gateway limits bodies to 16 KiB and lookup strings to 256 characters, with up to four batches and eight operations in progress. It has a 32-second deadline for validated batches. Adapter fallback and account status use three allowlisted tools on the Pi's loopback MCP. Account status reports store state, login flags, and generic warnings.
+
+Sentinel's `/health` reports the MCP build, SQLite migration and WAL mode, gateway reachability, and the Pi loopback MCP status. Local SQLite readiness determines the HTTP status. During a Pi outage, history by barcode or product ID remains available, cold searches show unavailable stores, and any stale prices carry the existing cache markers. The next catalog request reconnects once the path is restored. See the [two-host deployment guide](../deploy/README.md#private-sentinel-and-pi-deployment).
+
 ## Configuration
 
 The adapters read their own variables, listed in the root `.env.example`. The server passes its full environment through to them. The server itself reads:
