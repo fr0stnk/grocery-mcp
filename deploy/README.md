@@ -166,6 +166,10 @@ Take paired compatible snapshots before migration 5. Restoring a schema-4 image 
 
 Start from the [paired store account routing setup](#store-account-routing) and run the `personal-account` profile with `GROCERY_STORE_ACCOUNT_ROUTING=1`. The account service and Sentinel MCP read the same central SQLite volume. Access changes and selections use the existing `store_access` and `store_account_selections` tables. Keep paired snapshots of the central and Pi databases for a rollback. The [acceptance fixture](../server/README.md#sharing-store-accounts) creates its own profiles, grants, account directories and carts.
 
+### Selected account status links
+
+Use matching Pi and Sentinel images and set `GROCERY_PERSONAL_ACCOUNT_ORIGIN` to the same HTTPS origin for the Sentinel peer and the personal account service. The peer uses that origin for `account_status` actions. The account service handles `/account/store/<store_account_id>` under the existing `/account/` proxy route and restores the requested path after its existing OIDC callback. Pi checks session state and expiry from its local account data over the private peer. For a paired rollback, restore the previous image pins on both hosts. This stage uses the existing schema. [Status codes and isolated acceptance](../server/README.md#selected-account-status)
+
 ### Sentinel backup and restore
 
 The backup container uses the [SQLite Online Backup API](https://sqlite.org/backup.html) against the running WAL database. Plaintext snapshot files are transient in the container's tmpfs. Each snapshot passes SQLite integrity and foreign-key checks and leaves the container as AES-256-GCM ciphertext plus a SHA-256 file. The destination stores both together. Retention applies to completed archive pairs. Use a dedicated remote directory and a single timer per directory.

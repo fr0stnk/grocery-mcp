@@ -25,7 +25,7 @@ export const wrong = id => password(id) + '-declined';
 
 export async function shufersalRetailer() {
   const accounts = Object.fromEntries(['A', 'B', 'legacy', 'C'].map((id, i) => [id, {
-    cart: { ['P_' + (100 + i)]: i + 2 }, logins: 0, reads: 0, writes: 0, candidateReads: 0, mode: 'ok',
+    cart: { ['P_' + (100 + i)]: i + 2 }, logins: 0, reads: 0, writes: 0, candidateReads: 0, probes: 0, mode: 'ok',
   }]));
   const cookies = new Map();
   let sequence = 0;
@@ -53,6 +53,23 @@ export async function shufersalRetailer() {
       const { mode, hold } = account;
       account.hold = null;
       return json(200, makeJar(id, { mode, hold }));
+    }
+    if (req.url === '/online/he/checkout/address/list') {
+      const value = req.headers.cookie?.match(/(?:^|; )fixture-sid=([^;]+)/)?.[1];
+      const account = accounts[cookies.get(value)?.id];
+      if (!account) return json(401, {});
+      account.probes++;
+      if (account.statusMode === 'reject') return json(401, { diagnostic: value });
+      if (account.statusMode === 'redirect') return res.writeHead(302, { location: '/online/he/login/' }).end();
+      if (account.statusMode === 'foreign_redirect') return res.writeHead(302, { location: 'https://example.invalid/login' }).end();
+      if (account.statusMode === 'challenge') return json(403, {}, { 'cf-mitigated': 'challenge' });
+      if (account.statusMode === 'empty') return json(200, []);
+      if (account.statusMode === 'timeout') return;
+      if (account.statusMode === 'reset') return req.socket.destroy();
+      return json(200, [{ address: 'synthetic-stage5-address', diagnostic: value }]);
+    }
+    if (req.url.startsWith('/online/he/search/results?')) {
+      return json(200, { results: [{ code: 'P_9000001', name: 'חלב 3%', price: { value: 7 }, stock: { stockLevelStatus: 'inStock' } }] });
     }
     if (req.url === '/read') {
       const found = cookies.get(req.headers['x-fixture-cookie']);
@@ -95,11 +112,13 @@ export async function shufersalRetailer() {
   await new Promise(resolve => server.listen(0, host, resolve));
   return { origin: `http://${host}:${server.address().port}`, makeJar, snapshots, username, password,
     setup: (id, mode, hold = null) => Object.assign(accounts[id], { mode, hold }),
+    statusMode: (id, statusMode) => { accounts[id].statusMode = statusMode; },
+    probes: id => accounts[id].probes,
     rotate: (id, hold = null) => { accounts[id].rotation = { hold }; },
     close: () => close(server), markers: ['synthetic-stage3-username-', 'synthetic-stage3-password-', 'synthetic-stage3-cookie-'] };
 }
 
-export async function shufersalStage({ env, origin, pi, piFile, folder }) {
+export async function shufersalStage({ env, origin, pi, piFile, folder }, { statusNow = Date.now, statusTimeoutMs } = {}) {
   env.GROCERY_STORE_ACCOUNT_ROUTING = '1';
   env.GROCERY_PERSONAL_SHUFERSAL = '1';
   const vault = createVault(env);
@@ -114,7 +133,7 @@ export async function shufersalStage({ env, origin, pi, piFile, folder }) {
   let offline = false;
   let nextRegistry;
   const peerTraffic = [];
-  const requestPi = async request => {
+  const requestPi = async (request, options) => {
     if (offline) throw routeError('ACCOUNT_UNAVAILABLE');
     peerTraffic.push(JSON.stringify(request));
     if (nextRegistry && request.op === 'account_bindings') {
@@ -123,11 +142,11 @@ export async function shufersalStage({ env, origin, pi, piFile, folder }) {
       gate.started.resolve();
       await gate.released.promise;
     }
-    const response = await runtime.send(request);
+    const response = await runtime.send(request, options);
     peerTraffic.push(JSON.stringify(response));
     return response;
   };
-  const sentinel = await startSentinelPeer({ file: env.GROCERY_DATABASE_FILE, env, requestPi,
+  const sentinel = await startSentinelPeer({ file: env.GROCERY_DATABASE_FILE, env, requestPi, now: statusNow,
     peer: { ...tls.sentinel, host, port: 0, peer: host, peerFingerprint: tls.pi.fingerprint } });
   const requestSentinel = createPeerClient({ ...tls.pi, peer: host, remotePort: sentinel.address().port, peerFingerprint: tls.sentinel.fingerprint, timeoutMs: 4000 });
 
@@ -136,20 +155,26 @@ export async function shufersalStage({ env, origin, pi, piFile, folder }) {
     if (!centralWriteStatus(db).locked) throw new Error('Test Pi must have a central guard');
     const stores = createStores(storeEnv);
     stores[0].storeAccountId = legacy.id;
-    const bindings = createPiStoreBindings({ db, file: piFile, stores, vault, env: storeEnv, temporaryShufersalSessions: true });
+    const bindings = createPiStoreBindings({ db, file: piFile, stores, vault, env: storeEnv, temporaryShufersalSessions: true, now: statusNow, statusTimeoutMs });
     const candidate = createShufersalCandidate({ env: storeEnv, loginTimeoutMs: 1200, readTimeoutMs: 9000 });
     const staged = createPiShufersal({ bindings, vault, candidate, requestSentinel: async request => {
       peerTraffic.push(JSON.stringify(request));
       return requestSentinel(request);
     } });
     const dispatch = createPiStoreRouter({ bindings, delivery: async () => null });
-    const piPeer = await startPeer({ ...tls.pi, host, port: 0, peer: host, peerFingerprint: tls.sentinel.fingerprint },
+    const openPeer = port => startPeer({ ...tls.pi, host, port, peer: host, peerFingerprint: tls.sentinel.fingerprint },
       request => (staged.operations.get(request?.op) ?? dispatch)(request));
+    let piPeer = await openPeer(0);
+    const peerPort = piPeer.address().port;
     const credentials = await startPiShufersalLogin({ port: 0, origin: new URL(origin), submit: staged.submit });
-    return { bindings, credentials, send: createPeerClient({ ...tls.sentinel, peer: host, remotePort: piPeer.address().port,
+    const setPeerOnline = async value => {
+      if (value && !piPeer.listening) piPeer = await openPeer(peerPort);
+      else if (!value && piPeer.listening) await close(piPeer);
+    };
+    return { bindings, credentials, setPeerOnline, send: createPeerClient({ ...tls.sentinel, peer: host, remotePort: peerPort,
       peerFingerprint: tls.pi.fingerprint, timeoutMs: 4000 }),
     async close() {
-      await Promise.all([close(credentials), close(piPeer)]);
+      await Promise.all([close(credentials), setPeerOnline(false)]);
       await Promise.all([bindings.close(), ...stores.map(store => store.close())]);
       db.close();
     } };
@@ -159,6 +184,7 @@ export async function shufersalStage({ env, origin, pi, piFile, folder }) {
     credentialPort: () => runtime.credentials.address().port,
     paths: id => runtime.bindings.paths(id),
     offline(value) { offline = value; },
+    setPeerOnline: value => runtime.setPeerOnline(value),
     pauseNextRegistry(gate) { nextRegistry = gate; },
     async restart() { await runtime.close(); runtime = await start(); },
     async close() {

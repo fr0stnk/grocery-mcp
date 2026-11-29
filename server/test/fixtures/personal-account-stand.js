@@ -139,7 +139,7 @@ function fixtureIssuer(tls) {
   return { server, calls, base, mcpToken };
 }
 
-export async function personalAccountStand({ now = Date.now, provision } = {}) {
+export async function personalAccountStand({ now = Date.now, statusNow, provision } = {}) {
   const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'grocery-personal-account-'));
   const folders = [folder];
   const databases = [];
@@ -216,7 +216,7 @@ export async function personalAccountStand({ now = Date.now, provision } = {}) {
     servers.push(legacy);
     stage = await provision?.({ env, origin, issuer, db, pi, piFile, owner, folder });
     const start = async () => {
-      account = await startPersonalAccount(env, { now, fetcher, requestPi: stage?.requestPi });
+      account = await startPersonalAccount(env, { now, statusNow, fetcher, requestPi: stage?.requestPi });
       servers.push(account);
     };
     await start();

@@ -126,8 +126,8 @@ function catalogStores(scope, send, connected) {
   }));
 }
 
-export function createSentinelPeerDispatcher({ db, history, requestPi, accountRouting = false }) {
-  const routed = accountRouting ? createSentinelStoreRouter({ db, history, requestPi }) : null;
+export function createSentinelPeerDispatcher({ db, history, requestPi, accountRouting = false, accountOrigin, now }) {
+  const routed = accountRouting ? createSentinelStoreRouter({ db, history, requestPi, accountOrigin, now }) : null;
   return async request => {
     if (!plain(request)) throw invalid();
     const { principal } = request;

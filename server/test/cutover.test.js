@@ -44,13 +44,15 @@ test('mTLS peers verify CA, both service pins and peer address', async t => {
   assert.deepEqual([readPeerConfig(env, 'pi').port, readPeerConfig(env, 'sentinel').remotePort], [19011, 19011]);
   assert.throws(() => readPeerConfig({ ...env, GROCERY_PI_ADDRESS: env.GROCERY_SENTINEL_ADDRESS }, 'pi'), /differ/);
   let requests = 0;
+  const delayed = Promise.withResolvers();
   const server = await startPeer({ host, port: 0, peer: host, ...pi, peerFingerprint: sentinel.fingerprint }, value => {
     requests++;
-    return value;
+    return value.op === 'delayed' ? delayed.promise : value;
   });
   t.after(() => close(server));
   const route = { peer: host, remotePort: server.address().port, peerFingerprint: pi.fingerprint };
-  assert.deepEqual(await createPeerClient({ ...sentinel, ...route })({ op: 'fixture' }), { op: 'fixture' });
+  const send = createPeerClient({ ...sentinel, ...route });
+  assert.deepEqual(await send({ op: 'fixture' }), { op: 'fixture' });
   await assert.rejects(createPeerClient({ ...other, ...route })({}), { code: 'FORBIDDEN' });
   await assert.rejects(createPeerClient({ ...sentinel, ...route, peerFingerprint: other.fingerprint })({}), { code: 'PEER_UNAVAILABLE' });
   await assert.rejects(createPeerClient({ ...route, ca: pi.ca })({}), { code: 'PEER_UNAVAILABLE' });
@@ -65,6 +67,10 @@ test('mTLS peers verify CA, both service pins and peer address', async t => {
     }).on('error', reject);
   });
   assert.equal(health, 200);
+  try {
+    await assert.rejects(send({ op: 'delayed' }, { timeoutMs: 100 }), { code: 'PEER_UNAVAILABLE' });
+  } finally { delayed.resolve({ ok: true }); }
+  assert.deepEqual(await send({ op: 'fixture' }), { op: 'fixture' });
   await fs.writeFile(path.join(dir, 'peer.sha256'), 'bad');
   assert.throws(() => readPeerConfig(env, 'sentinel'), /fingerprint/);
 });

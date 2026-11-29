@@ -1,3 +1,5 @@
+import { accountDetailPath, STATUS as ACCOUNT_STATUS } from '../store-account-status.js';
+
 const esc = (v) =>
   String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
@@ -116,6 +118,24 @@ ${field('password', 'Shufersal password', '', { type: 'password', required: true
 <div class="actions"><button type="submit">Verify login</button></div></form><p><a href="/account">Back to account</a></p></section>`);
 }
 
+export function renderStoreAccountDetail({ account, status, canReconnect, csrf }) {
+  const { id, store, role } = account;
+  const label = STORE_NAMES[store];
+  const action = status.action?.type;
+  const descriptions = {
+    contact_owner: 'Ask the store account owner to sign in to this store again.',
+    owner_login: 'Use your existing owner account page to renew this store login.',
+  };
+  const connect = canReconnect && status.code !== ACCOUNT_STATUS.unavailable ?
+    form('connect-shufersal', csrf, `<input type="hidden" name="store_account_id" value="${esc(id)}">`, 'Log in to Shufersal again') : '';
+  return accountPage(`<header><h1>${esc(label)} connection</h1><p><a href="/account">Back to account</a></p></header>
+<section class="store"><header><h2>Store account</h2><span class="pill neutral">${esc(role)}</span></header>
+<code>${esc(id)}</code><p role="status" data-status-code="${esc(status.code)}">${esc(status.message)}</p>
+${status.expiresAt ? `<p class="meta">Login expiry <time datetime="${esc(status.expiresAt)}">${esc(status.expiresAt.replace('T', ' ').slice(0, 16))} UTC</time></p>` : ''}
+${descriptions[action] ? `<p class="hint">${esc(descriptions[action])}</p>` : ''}
+${action === 'retry' ? `<p><a href="${esc(accountDetailPath(id))}">Check again</a></p>` : ''}${connect}</section>`);
+}
+
 function personalStoreCard(account, csrf) {
   const { id, store, label, role, selected, managesAccess, canShare, members } = account;
   const hidden = `<input type="hidden" name="store_account_id" value="${esc(id)}">`;
@@ -129,6 +149,7 @@ ${form('revoke-store-access', csrf, `${hidden}<input type="hidden" name="recipie
 ${grant}</div></details>` : '';
   return `<article class="store"><header><h3>${esc(STORE_NAMES[store])}</h3><span class="pill neutral">${esc(role)}</span></header>
 ${label ? `<p class="meta">${esc(label)}</p>` : ''}<code>${esc(id)}</code>
+<a href="${esc(accountDetailPath(id))}">View connection</a>
 ${selected ? '<p class="meta">Selected for MCP</p>' : form('select-store-account', csrf, hidden, 'Select for MCP')}${access}</article>`;
 }
 

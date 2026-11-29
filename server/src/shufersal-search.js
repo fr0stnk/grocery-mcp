@@ -17,7 +17,10 @@ function domainMatches(host, cookieDomain) {
  * only process that refreshes and saves the session.
  */
 export function cookieHeader(file, url, now = Date.now()) {
-  const { cookies = [] } = JSON.parse(fs.readFileSync(file, 'utf8'));
+  return sessionCookieHeader(JSON.parse(fs.readFileSync(file, 'utf8')), url, now);
+}
+
+export function sessionCookieHeader({ cookies = [] }, url, now = Date.now()) {
   const u = new URL(url);
   return cookies
     .filter((c) => (c.expires === -1 || c.expires * 1000 > now) && domainMatches(u.hostname, c.domain) && u.pathname.startsWith(c.path || '/') && (!c.secure || u.protocol === 'https:'))

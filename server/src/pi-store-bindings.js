@@ -8,7 +8,9 @@ import { createCartJournal } from './db/cart-syncs.js';
 import { openDatabase, transaction } from './db/database.js';
 import { loadSession, refreshSession } from './db/sessions.js';
 import { createDelivery } from './delivery.js';
+import { probeShufersal, probeStoreAdapter } from './pi-store-status.js';
 import { jarExpiry, readCookieJar, writeCookieJar } from './shufersal-session.js';
+import { expiryIso, STATUS } from './store-account-status.js';
 import { bindingOf, checkBinding, routeError } from './store-routing-contract.js';
 
 const digest = value => createHash('sha256').update(value).digest('hex');
@@ -85,7 +87,7 @@ function storeEnvironment(env, binding, folder, session, revision, scratch) {
 
 export function createPiStoreBindings({ db, file, stores, vault, env = process.env, cartJournal, delivery, monitor,
   makeStores = createStores, makeDelivery = createDelivery, limit = storeAdapterLimit(env), now = Date.now,
-  temporaryShufersalSessions = false }) {
+  temporaryShufersalSessions = false, statusTimeoutMs = 4000 }) {
   const accountRow = (target, id) => target.prepare('SELECT * FROM store_accounts WHERE id = ?').get(id);
   const legacy = new Map(stores.map(store => {
     const binding = rowBinding(accountRow(db, store.storeAccountId));
@@ -136,10 +138,67 @@ export function createPiStoreBindings({ db, file, stores, vault, env = process.e
       // An adapter still finishing a read can only refresh the session that it started with.
       if (!row?.session_enc || !activeStatuses.has(row.status) || digest(row.session_enc) !== entry.revision) return null;
       refreshSession(account, vault, entry.id, session, { now: now() });
-      account.prepare('UPDATE store_accounts SET expires_at=? WHERE id=?').run(expiresAt, entry.id);
+      account.prepare('UPDATE store_accounts SET expires_at=?, last_error=CASE WHEN last_error=? THEN NULL ELSE last_error END WHERE id=?')
+        .run(expiresAt, STATUS.reconnect, entry.id);
       return digest(accountRow(account, entry.id).session_enc);
     });
     if (revision) Object.assign(entry, { revision, cookies });
+  }
+
+  async function legacyStatus(binding, store, live) {
+    const row = verifiedRow(accountRow(db, binding.id), binding);
+    if (row.status === 'disconnected') return { condition: 'missing' };
+    const shufersal = store.id === 'shufersal';
+    const file = store.env?.SHUFERSAL_COOKIE_FILE ?? env.SHUFERSAL_COOKIE_FILE;
+    const jar = shufersal && readCookieJar(file);
+    const ramiExpiry = !shufersal && (tokenExpiry(store.env?.RAMI_LEVY_ECOM_TOKEN) ?? monitor?.ramiTokenExpiry);
+    const expiresAt = expiryIso(jar ? jarExpiry(jar) : ramiExpiry ? ramiExpiry.toISOString() : row.expires_at);
+    if (!live) return { condition: 'unchecked', expiresAt };
+    // A verified legacy login can outlive the central copy of its old expiry.
+    const verified = (condition, expiry = expiresAt) => ({ condition,
+      expiresAt: condition === 'connected' && expiry && Date.parse(expiry) <= now() ? null : expiry });
+    if (!shufersal) return verified(await probeStoreAdapter(store, statusTimeoutMs));
+    const origin = store.env?.GROCERY_SHUFERSAL_ORIGIN ?? env.GROCERY_SHUFERSAL_ORIGIN;
+    const condition = jar ? await probeShufersal(jar, { origin, now: now(), timeoutMs: statusTimeoutMs }) : 'missing';
+    if (condition === 'connected' || condition === 'unavailable') return { condition, expiresAt };
+    // Only the original binding can invoke the existing password fallback.
+    const fallback = store.env?.SHUFERSAL_USERNAME && store.env?.SHUFERSAL_PASSWORD;
+    if (jar && !fallback) return { condition, expiresAt };
+    const checked = await probeStoreAdapter(store, statusTimeoutMs);
+    const after = readCookieJar(file);
+    return verified(checked, after ? jarExpiry(after) : expiresAt);
+  }
+
+  async function status(input, live) {
+    const binding = checkBinding(input);
+    const old = legacy.get(binding.id);
+    if (old) return legacyStatus(binding, old.store, live);
+    const { accountDb } = paths(binding.id);
+    if (!fs.existsSync(accountDb)) throw routeError('ACCOUNT_UNAVAILABLE', binding.id);
+    const account = await openDatabase(accountDb);
+    try {
+      const row = verifiedRow(accountRow(account, binding.id), binding);
+      const expiresAt = expiryIso(row.expires_at);
+      const stamp = now();
+      if (!activeStatuses.has(row.status) || !row.session_enc || (expiresAt && Date.parse(expiresAt) <= stamp)) {
+        return { condition: 'missing', expiresAt: row.session_enc ? expiresAt : null };
+      }
+      if (!live) return { condition: row.last_error === STATUS.reconnect ? 'rejected' : 'unchecked', expiresAt };
+      const session = loadSession(account, vault, binding.id);
+      const condition = binding.store === 'shufersal' ? await probeShufersal(session, {
+        origin: env.GROCERY_SHUFERSAL_ORIGIN, now: stamp, timeoutMs: statusTimeoutMs,
+      }) : await use(binding, ({ store }) => probeStoreAdapter(store, statusTimeoutMs));
+      const current = accountRow(account, binding.id);
+      if (current?.session_enc !== row.session_enc || current.status !== row.status) return { condition: 'unavailable' };
+      if (condition === 'connected' || condition === 'rejected') {
+        const changed = account.prepare(`UPDATE store_accounts SET last_verified_at=?,
+          last_error=CASE WHEN ? OR last_error=? THEN ? ELSE last_error END WHERE id=? AND session_enc=? AND status=?`)
+          .run(new Date(now()).toISOString(), condition === 'rejected' ? 1 : 0, STATUS.reconnect,
+            condition === 'rejected' ? STATUS.reconnect : null, binding.id, row.session_enc, row.status).changes;
+        if (!changed) return { condition: 'unavailable' };
+      }
+      return { condition, expiresAt };
+    } finally { account.close(); }
   }
 
   async function bind(input) {
@@ -256,6 +315,6 @@ export function createPiStoreBindings({ db, file, stores, vault, env = process.e
     }
   }
 
-  return { bind, use, legacy: [...legacy.values()].map(entry => entry.binding), paths, invalidateShufersal,
+  return { bind, use, status, legacy: [...legacy.values()].map(entry => entry.binding), paths, invalidateShufersal,
     close: () => coordinate(() => Promise.all([...resident.values()].map(retire))) };
 }

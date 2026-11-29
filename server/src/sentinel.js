@@ -6,6 +6,7 @@ import { CATALOG_PATH, CATALOG_STORES, createCatalogClient, listenPort, tailnetA
 import { CART_PATH, createCartClient } from './cart-rpc.js';
 import { STORE_DEFS } from './config.js';
 import { createSentinelPeerDispatcher } from './cutover.js';
+import { configuredAccountOrigin } from './store-account-status.js';
 import { createSentinelAccountOperations } from './cutover-accounts.js';
 import { bootstrap } from './db/bootstrap.js';
 import { hasCentralWriteGuard } from './db/central-write-guard.js';
@@ -69,7 +70,7 @@ export async function startSentinel({ port, file, catalog, remoteCart = null }) 
   }
 }
 
-export async function startSentinelPeer({ file, peer, requestPi = createPeerClient(peer), env = {} }) {
+export async function startSentinelPeer({ file, peer, requestPi = createPeerClient(peer), env = {}, now = Date.now }) {
   const db = await openDatabase(file);
   const history = new PriceHistory(undefined, { db });
   try {
@@ -79,7 +80,8 @@ export async function startSentinelPeer({ file, peer, requestPi = createPeerClie
     const personalShufersal = personalShufersalEnabled(env);
     if (personalShufersal && !accountRouting) throw new Error('Personal Shufersal requires Sentinel store routing');
     const authorizeLogin = personalShufersal ? createShufersalPermitVerifier(db) : null;
-    const dispatchTools = createSentinelPeerDispatcher({ db, history, requestPi, accountRouting });
+    const accountOrigin = accountRouting ? configuredAccountOrigin(env.GROCERY_PERSONAL_ACCOUNT_ORIGIN) : null;
+    const dispatchTools = createSentinelPeerDispatcher({ db, history, requestPi, accountRouting, accountOrigin, now });
     const server = await startPeer(peer, request => {
       if (authorizeLogin && request?.op === LOGIN_OPERATIONS.authorize) return authorizeLogin(request);
       const account = accounts.get(request?.op);

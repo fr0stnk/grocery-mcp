@@ -205,7 +205,7 @@ Images get the commit, build time and upstream commits as build arguments from t
 
 ### `account_status` and login warnings
 
-`account_status` checks each store's login live, using Shufersal's `status` and Rami Levy's `check_status`. It reports a `state` per store: `ok`, `rejected` when the store refused the login, or `unknown` when the check timed out or the adapter could not be reached. `loggedIn` is `true`, `false` or `null` to match. It also reports when the Rami Levy token expires (`expiresAt`, `daysLeft`). Only a `rejected` login returns `howToRenew`. With the account page enabled, it says to reconnect the store there, and the forwarded `shufersal_login` description says the same: it only re-checks the saved session and cannot log in with a password. An `unknown` check adds a warning to that response only, and is not remembered as a login failure.
+For the [paired store-account router](#selected-account-status), the API reports status by selected account. The standalone combined server checks each store's login live using Shufersal's `status` and Rami Levy's `check_status`. It reports a `state` per store: `ok`, `rejected` when the store refused the login, or `unknown` when the check timed out or the adapter could not be reached. `loggedIn` is `true`, `false` or `null` to match. It also reports when the Rami Levy token expires (`expiresAt`, `daysLeft`). Only a `rejected` login returns `howToRenew`. With the account page enabled, it says to reconnect the store there. An `unknown` check adds a warning to that response only.
 
 The server also keeps track of login health between calls:
 
@@ -472,6 +472,30 @@ npm run test:store-sharing
 ```
 
 It connects three Shufersal accounts through test HTTPS OIDC and local mTLS. The owner grants access using the web forms. The test covers a shared cart change, denial of viewer writes, revocation during an existing session, selection after revocation and complete cart restoration.
+
+### Selected account status
+
+With store account routing enabled, `account_status` checks the caller's selected account for each store. Pass `store_account_id` to check one selected account. The response retains `stores`, `warnings` and `checkedAt`. Each entry identifies the account and reports `code`, `state`, `loggedIn`, `expiresAt`, `message` and an `action` when needed.
+
+| Code | Meaning |
+| --- | --- |
+| `ACCOUNT_CONNECTED` | The session is available. `loggedIn: true` records a successful live check. |
+| `ACCOUNT_EXPIRING` | The saved session expires in at most seven days. The threshold includes exactly seven days before expiry. |
+| `ACCOUNT_RECONNECT_REQUIRED` | The session is missing, expired, or the store explicitly refused it. `reason` identifies the case. The expiry instant counts as expired. |
+| `ACCOUNT_STATUS_UNAVAILABLE` | The check could not establish session health. Retry after the store or private link recovers. If Pi could not confirm a legacy binding, its ID is omitted. |
+| `ACCOUNT_ACCESS_REVOKED` | Access to the saved selection ended. Select an available account. |
+
+Pi reads the active session and expiry for that binding, including Shufersal cookies refreshed during normal calls. The live Shufersal check uses a read-only store request. A confirmed rejection can be remembered for that specific session. A timeout, challenge or network failure leaves it intact. Search and basket comparison attach `accountStatuses` using the latest Pi metadata and keep the string array `accountWarnings` when attention is needed. These metadata reads show `loggedIn: null` when they have no live confirmation. Joint catalog requests can still return the other store when one account is unavailable.
+
+Set `GROCERY_PERSONAL_ACCOUNT_ORIGIN` on the Sentinel peer to add HTTPS action links. The account page checks the current grant again after Grocery sign-in and opens the requested account without changing the MCP selection. A personal Shufersal owner can start sign-in again from that page. A shopper or viewer is directed to the account owner. A legacy owner uses their existing login workflow.
+
+Run the isolated status and OIDC fixture from `server/` with Node.js 22 and OpenSSL.
+
+```bash
+npm run test:store-account-status
+```
+
+To include the actual mobile-browser scenario, set `GROCERY_TEST_PLAYWRIGHT_ENTRY` to an installed Playwright `index.mjs` and run the same command. Use Playwright Chromium or set `GROCERY_TEST_CHROMIUM_CHANNEL=chrome` to use an installed Chrome. The fixture starts fresh mobile browser contexts for the store owner and shopper and follows the action URL returned by MCP. Both the browser scenario and the HTTP fixture use signed test OIDC, two private peers, a synthetic retailer and disposable databases.
 
 ## Configuration
 

@@ -5,16 +5,19 @@ import { createBrowserIdentities, parseAccountInvites } from '../db/browser-iden
 import { hasCentralWriteGuard } from '../db/central-write-guard.js';
 import { databaseFile, openDatabase, transaction } from '../db/database.js';
 import { parseMembers } from '../db/identities.js';
+import { storeAccountsFor } from '../db/people.js';
 import { createProfileStore } from '../db/profile.js';
 import { createStoreAccessManager } from '../db/store-access.js';
 import { createVault } from '../db/vault.js';
 import { createPeerClient, readPeerConfig } from '../peer.js';
 import { createSentinelShufersal } from '../sentinel-shufersal.js';
 import { personalShufersalEnabled } from '../shufersal-login-contract.js';
+import { accountDetailPath, accountIdFromPath, accountStatusView, readAccountStatus } from '../store-account-status.js';
+import { validAccountId } from '../store-routing-contract.js';
 import { ACCOUNT_HEADERS, readForm } from './account.js';
 import { ACCOUNT_SESSION_COOKIE as SESSION_COOKIE, readBrowserCookie } from './browser-cookies.js';
 import { ACCOUNT_CALLBACK, createBrowserOidc, httpsUrl } from './browser-oidc.js';
-import { renderPage, renderShufersalCredentials, renderSignIn } from './pages.js';
+import { renderPage, renderShufersalCredentials, renderSignIn, renderStoreAccountDetail } from './pages.js';
 import { SHUFERSAL_CREDENTIALS } from './pi-shufersal-login.js';
 
 const LOGIN_COOKIE = '__Host-grocery_login';
@@ -71,7 +74,7 @@ function records(age, now) {
   };
 }
 
-function personalAccountHandler({ origin, db, vault, oidc, identities, shufersal, storeAccess, now }) {
+function personalAccountHandler({ origin, db, vault, oidc, identities, shufersal, storeAccess, requestPi, now, statusNow }) {
   const logins = records(LOGIN_AGE, now);
   const sessions = records(SESSION_AGE, now);
 
@@ -100,9 +103,12 @@ function personalAccountHandler({ origin, db, vault, oidc, identities, shufersal
     try {
       if (req.method === 'GET' && url.pathname === '/') return redirect('/account');
       if (req.method === 'GET' && url.pathname === '/account/login') {
+        const targets = url.searchParams.getAll('store_account_id');
+        const [accountId] = targets;
+        if (targets.length && (!storeAccess || targets.length !== 1 || !validAccountId(accountId))) return send(400, 'Choose a valid store account.');
         logins.delete(loginId);
         const login = await oidc.start();
-        const id = logins.add(login);
+        const id = logins.add({ ...login, accountId });
         if (!id) return send(429, 'Sign-in is busy. Try again shortly.');
         return redirect(login.url.href, setCookie(LOGIN_COOKIE, id, LOGIN_AGE));
       }
@@ -130,10 +136,28 @@ function personalAccountHandler({ origin, db, vault, oidc, identities, shufersal
         sessions.delete(session);
         const id = sessions.add(user);
         if (!id) return send(429, 'Sign-in is busy. Try again shortly.', headers);
-        return redirect('/account', [clearCookie(LOGIN_COOKIE), setCookie(SESSION_COOKIE, id, SESSION_AGE)]);
+        return redirect(login.accountId ? accountDetailPath(login.accountId) : '/account', [clearCookie(LOGIN_COOKIE), setCookie(SESSION_COOKIE, id, SESSION_AGE)]);
       }
 
       const user = sessions.get(session);
+      const accountId = accountIdFromPath(url.pathname);
+      if (req.method === 'GET' && storeAccess && validAccountId(accountId)) {
+        if (!user) return redirect(`/account/login?${new URLSearchParams({ store_account_id: accountId })}`);
+        const person = identities.requireUser(user);
+        const granted = () => storeAccountsFor(db, person.id).find(row => row.id === accountId);
+        const account = granted();
+        if (!account) return send(403, 'You do not have permission for this store account.');
+        const snapshot = requestPi && account.status !== 'disconnected' ?
+          await readAccountStatus(requestPi, account, { userId: person.id, role: 'viewer', readOnly: true }) : { condition: 'unavailable' };
+        if (sessions.get(session) !== user) return send(401, 'Sign in again to continue.');
+        identities.requireUser(user);
+        const fresh = granted();
+        if (!fresh) return send(403, 'You do not have permission for this store account.');
+        const owner = fresh.role === 'owner' && fresh.ownerId === person.id;
+        const status = accountStatusView(fresh, fresh.status === 'disconnected' ? { condition: 'missing' } : snapshot, { owner, now: statusNow() });
+        return page(200, renderStoreAccountDetail({ account: fresh, status, canReconnect: Boolean(owner && fresh.personalShufersal && shufersal),
+          csrf: action => csrfToken(session, action) }));
+      }
       if (req.method === 'GET' && url.pathname === '/account') {
         return page(200, user ? await view(identities.requireUser(user), session) : renderSignIn());
       }
@@ -217,7 +241,7 @@ function personalAccountHandler({ origin, db, vault, oidc, identities, shufersal
   };
 }
 
-export async function startPersonalAccount(env = process.env, { now = Date.now, fetcher, requestPi } = {}) {
+export async function startPersonalAccount(env = process.env, { now = Date.now, statusNow = now, fetcher, requestPi } = {}) {
   const origin = httpsUrl(env.GROCERY_PERSONAL_ACCOUNT_ORIGIN, 'GROCERY_PERSONAL_ACCOUNT_ORIGIN');
   const issuer = httpsUrl(env.GROCERY_CUTOVER_ISSUER, 'GROCERY_CUTOVER_ISSUER');
   const port = Number(env.GROCERY_PERSONAL_ACCOUNT_PORT ?? '18997');
@@ -235,14 +259,15 @@ export async function startPersonalAccount(env = process.env, { now = Date.now, 
     const oidc = await createBrowserOidc({ issuer, origin, clientId, secret, fetcher });
     const identities = createBrowserIdentities(db, { issuer: oidc.issuer, ownerEmail: env.GROCERY_OWNER_EMAIL, invites, members, now });
     const storeAccess = env.GROCERY_STORE_ACCOUNT_ROUTING === '1' ? createStoreAccessManager(db, { issuer: oidc.issuer, recipient: identities.recipient, now }) : null;
+    const peer = storeAccess && !requestPi ? readPeerConfig(env, 'sentinel') : null;
+    const sendPi = requestPi ?? (peer ? createPeerClient({ ...peer, timeoutMs: 8000 }) : null);
     let shufersal;
     if (personalShufersalEnabled(env)) {
-      const peer = requestPi ? null : readPeerConfig(env, 'sentinel');
-      if (env.GROCERY_STORE_ACCOUNT_ROUTING !== '1' || (!requestPi && !peer)) throw new Error('Personal Shufersal requires the Sentinel store routing peer');
-      shufersal = createSentinelShufersal({ db, now, requestPi: requestPi ?? createPeerClient({ ...peer, timeoutMs: 8000 }) });
+      if (!storeAccess || !sendPi) throw new Error('Personal Shufersal requires the Sentinel store routing peer');
+      shufersal = createSentinelShufersal({ db, now, requestPi: sendPi });
       shufersal.revokeAll();
     }
-    const server = http.createServer(personalAccountHandler({ origin, db, vault, oidc, identities, shufersal, storeAccess, now }));
+    const server = http.createServer(personalAccountHandler({ origin, db, vault, oidc, identities, shufersal, storeAccess, requestPi: sendPi, now, statusNow }));
     await new Promise((resolve, reject) => {
       server.once('error', reject);
       server.listen(port, '127.0.0.1', resolve);

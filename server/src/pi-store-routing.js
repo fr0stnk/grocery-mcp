@@ -4,6 +4,7 @@ import { MAX_QUERY } from './catalog-rpc.js';
 import { ROLES } from './db/identities.js';
 import { ADD_BASKET_TOOL } from './order.js';
 import { searchStore } from './search.js';
+import { ACCOUNT_STATUS_OPERATION } from './store-account-status.js';
 import { checkBinding, checkExpectedAccount, isRecord, requireRoutingVersion, routeError, routedOwnerOnly, routedRead, routingErrors,
   STORE_ROUTING_VERSION, validAccountId } from './store-routing-contract.js';
 
@@ -65,6 +66,10 @@ export function createPiStoreRouter({ bindings, readOnly = false, cartExecutor, 
     const binding = scope.find(a => a.id === request.accountId);
     if (!binding || (request.store !== undefined && request.store !== binding.store)) throw routeError('FORBIDDEN', request.accountId);
 
+    if (request.op === ACCOUNT_STATUS_OPERATION) {
+      if (typeof request.live !== 'boolean') throw invalid();
+      return { storeAccountId: binding.id, ...await bindings.status(binding, request.live) };
+    }
     if (request.op === 'lookup' || request.op === 'delivery') {
       if (request.op === 'lookup' && (typeof request.query !== 'string' || !request.query.trim() || request.query.length > MAX_QUERY)) throw invalid();
       return bindings.use(binding, async ({ store, delivery, legacy }) => {

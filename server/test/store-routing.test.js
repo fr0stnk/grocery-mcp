@@ -100,6 +100,7 @@ test('one Pi peer routes two Rami accounts through Sentinel and restores both te
   const tls = await credentials(root);
   let cutReply = false;
   let legacyAdapterDown = false;
+  let registryDown = false;
   let observedCompleted;
 
   async function start() {
@@ -145,7 +146,11 @@ test('one Pi peer routes two Rami accounts through Sentinel and restores both te
       }
       return value;
     });
-    const requestPi = createPeerClient({ ...tls.sentinel, peer: host, remotePort: piPeer.address().port, peerFingerprint: tls.pi.fingerprint, timeoutMs: 3000 });
+    const sendPi = createPeerClient({ ...tls.sentinel, peer: host, remotePort: piPeer.address().port, peerFingerprint: tls.pi.fingerprint, timeoutMs: 3000 });
+    const requestPi = async (request, options) => {
+      if (registryDown && request.op === 'account_bindings') throw Object.assign(new Error('Fixture registry unavailable'), { code: 'PEER_UNAVAILABLE' });
+      return sendPi(request, options);
+    };
     const sentinel = await startSentinelPeer({ file: centralEnv.GROCERY_DATABASE_FILE, requestPi, env: centralEnv,
       peer: { ...tls.sentinel, host, port: 0, peer: host, peerFingerprint: tls.pi.fingerprint } });
     const requestSentinel = createPeerClient({ ...tls.pi, peer: host, remotePort: sentinel.address().port, peerFingerprint: tls.sentinel.fingerprint });
@@ -295,6 +300,15 @@ test('one Pi peer routes two Rami accounts through Sentinel and restores both te
   const activeSearch = parsed(await call('first', 'search_all_stores', { query: products.X.name }));
   assert.equal(activeSearch.stores[rami].ok, true);
   assert.ok(activeSearch.results.some(item => item.store === rami));
+  registryDown = true;
+  const mixedStatus = parsed(await call('first', 'account_status'));
+  assert.equal(mixedStatus.stores[rami].storeAccountId, A);
+  assert.equal(mixedStatus.stores[rami].code, 'ACCOUNT_EXPIRING');
+  assert.equal(mixedStatus.stores[shuf].code, 'ACCOUNT_STATUS_UNAVAILABLE');
+  assert.equal(mixedStatus.stores[shuf].storeAccountId, undefined);
+  assert.equal(mixedStatus.stores[shuf].action.url, undefined);
+  proof.mixedRegistryStatus = { explicit: mixedStatus.stores[rami].code, implicit: mixedStatus.stores[shuf].code, guessedAccountId: false };
+  registryDown = false;
   try {
     saveSession(aDb, vault, A, session(A), { expiresAt: expires(-2) });
     proof.codes.expired = expectError(await choice('first', A), 'ACCOUNT_RECONNECT_REQUIRED', A);
@@ -308,6 +322,10 @@ test('one Pi peer routes two Rami accounts through Sentinel and restores both te
       assert.equal(result.stores[rami].ok, false);
       assert.equal(result.stores[rami].code, 'ACCOUNT_RECONNECT_REQUIRED');
       assert.equal(result.stores[rami].storeAccountId, A);
+      assert.equal(result.accountStatuses[rami].storeAccountId, A);
+      assert.equal(result.accountStatuses[rami].code, 'ACCOUNT_RECONNECT_REQUIRED');
+      assert.equal(result.accountStatuses[rami].reason, 'expired');
+      assert.ok(result.accountWarnings.some(warning => warning.includes('Rami Levy')));
     }
     assert.ok(events.slice(beforePartial).some(([id, event]) => id === old[shuf] && event === 'search'));
     assert.equal(events.slice(beforePartial).some(([id]) => id === A || id === B), false);
