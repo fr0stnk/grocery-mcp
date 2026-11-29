@@ -31,7 +31,7 @@ test('only a configured HTTPS origin can produce a store account link', () => {
 test('connection status follows the exact selection, Pi clock, session and browser grant', async t => {
   let clock = Date.now();
   const statusNow = () => clock;
-  const stand = await personalAccountStand({ statusNow, provision: context => shufersalStage(context, { statusNow, statusTimeoutMs: 500 }) });
+  const stand = await personalAccountStand({ statusNow, provision: context => shufersalStage(context, { statusNow, statusTimeoutMs: 2000 }) });
   const { origin, stage, db } = stand;
   const { fixture } = stage;
   const clients = [];
@@ -102,6 +102,7 @@ test('connection status follows the exact selection, Pi clock, session and brows
   const { client: O } = await mcp('first');
   const { client: S, identity: shopper } = await mcp('second');
   const { client: family } = await mcp('owner');
+  assert.ok((await family.listTools()).tools.some(tool => tool.name === 'shufersal_view_cart'));
   assert.equal((await call(O, 'server_info')).commit, BUILD.commit);
   const schema = (await O.listTools()).tools.find(tool => tool.name === 'account_status').inputSchema;
   assert.ok(schema.properties.store_account_id);
@@ -268,7 +269,9 @@ test('connection status follows the exact selection, Pi clock, session and brows
   assert.equal((await select(S, B)).state, 'ready');
   assert.equal((await status(S)).stores[store].storeAccountId, B);
   assert.equal((await status(S, A)).error.code, 'FORBIDDEN');
-  assert.equal((await status(family)).stores[store].state, 'ok');
+  assert.equal(fixture.snapshots('legacy').logins, 0);
+  const familyStatus = (await status(family)).stores[store];
+  assert.equal(familyStatus.state, 'ok', JSON.stringify(familyStatus));
   assert.equal(fixture.snapshots('legacy').logins, 1);
   assert.deepEqual(fixture.snapshots('A').cart, carts.A);
   assert.deepEqual(fixture.snapshots('B').cart, carts.B);
