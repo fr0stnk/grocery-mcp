@@ -30,6 +30,8 @@ Run `npm run test:store-sharing` from `server/` for shared-store acceptance. The
 
 Run `npm run test:store-account-status` from `server/` to check selected-account warnings, expiry, private link recovery and the return after OIDC. With Playwright installed the same test follows the first Shufersal link in mobile Chromium, connects a synthetic account and checks its selected cart through MCP. The diagnostic contains synthetic cart snapshots, status codes and browser assertions. [Status stand and mobile settings](../server/README.md#selected-account-status)
 
+Run `node --test test/mcp-request-log.test.js test/cutover.test.js` from `server/` to check request diagnostics locally. The tests exercise synthetic HTTP and stdio traffic, dropped connections and request ID matching across a private mTLS relay. For service logs and retention, see [MCP request diagnostics](../deploy/README.md#mcp-request-diagnostics).
+
 ## `set_rami_levy_tokens.py`
 
 On a server with the account page (`GROCERY_ACCOUNT_HTTP`), paste the same **Copy as cURL** there instead. The login is then kept encrypted in the database and takes priority over `.env`.

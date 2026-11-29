@@ -43,6 +43,7 @@ services:
       - GROCERY_RAMI_LEVY_SERVICE_FEE
       - GROCERY_RAMI_LEVY_MINIMUM_ORDER
       - GROCERY_IMAGE_TAG=${GROCERY_IMAGE_TAG:-latest}
+      - GROCERY_MCP_REQUEST_LOG
     volumes:
       - rami-data:/data/rami-levy
       - shufersal-data:/data/shufersal

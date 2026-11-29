@@ -195,15 +195,16 @@ export function createSentinelPeerDispatcher({ db, history, requestPi, accountRo
 }
 
 /** Use this only after Pi's existing entry point has authenticated the caller. */
-export function createSentinelRelay(principal, requestSentinel) {
+export function createSentinelRelay(principal, requestSentinel, requestId) {
   const identity = { userId: principal.userId, role: principal.role, ...(principal.readOnly === true ? { readOnly: true } : {}) };
+  const context = { principal: identity, ...(requestId && { requestId }) };
   const server = new Server({ name: 'grocery-mcp', version: FULL_VERSION }, {
     capabilities: { tools: {} }, instructions: buildInstructions([], { readOnly: isReadOnly(identity) }),
   });
-  server.setRequestHandler(ListToolsRequestSchema, () => requestSentinel({ op: 'list', principal: identity }));
+  server.setRequestHandler(ListToolsRequestSchema, () => requestSentinel({ op: 'list', ...context }));
   server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
     try {
-      return await requestSentinel({ op: 'call', principal: identity, params });
+      return await requestSentinel({ op: 'call', ...context, params });
     } catch (error) {
       return cartErrorResult(error);
     }

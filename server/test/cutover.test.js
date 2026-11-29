@@ -141,13 +141,19 @@ test('signed-in MCP relay routes central preferences and the legacy store catalo
   const piPeer = await startPeer({ ...pi, host, port: 0, peer: host, peerFingerprint: sentinel.fingerprint }, piDispatch);
   t.after(() => close(piPeer));
   const requestPi = createPeerClient({ ...sentinel, peer: host, remotePort: piPeer.address().port, peerFingerprint: pi.fingerprint });
-  const sentinelPeer = await startSentinelPeer({ file: fileSentinel, requestPi, peer: { ...sentinel, host, port: 0, peer: host, peerFingerprint: pi.fingerprint } });
+  const ingressLog = [];
+  const peerLog = [];
+  const sentinelPeer = await startSentinelPeer({
+    file: fileSentinel, requestPi, peer: { ...sentinel, host, port: 0, peer: host, peerFingerprint: pi.fingerprint },
+    requestLog: { write: line => peerLog.push(line) },
+  });
   t.after(() => close(sentinelPeer));
   const requestSentinel = createPeerClient({ ...pi, peer: host, remotePort: sentinelPeer.address().port, peerFingerprint: sentinel.fingerprint });
   const edge = await startHttpServer({
     host, port: 0,
     auth: { config: { publicUrl: 'https://fixture.test' }, authenticate: async token => token === 'owner' ? c(owner.id, 'owner') : c(token, token === 'viewer' ? 'viewer' : 'shopper') },
-    makeServer: who => createSentinelRelay(who, requestSentinel),
+    makeServer: (who, requestId) => createSentinelRelay(who, requestSentinel, requestId),
+    requestLog: { enabled: true, write: line => ingressLog.push(line) },
   });
   t.after(() => close(edge));
 
@@ -157,7 +163,16 @@ test('signed-in MCP relay routes central preferences and the legacy store catalo
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
     });
     assert.equal(response.status, 200);
-    return (await response.json()).result;
+    const result = (await response.json()).result;
+    const edgeRow = JSON.parse(ingressLog.at(-1));
+    const peerRow = JSON.parse(peerLog.at(-1));
+    assert.equal(edgeRow.request_id, response.headers.get('x-grocery-request-id'));
+    assert.equal(peerRow.request_id, edgeRow.request_id);
+    assert.equal(peerRow.rpc, method);
+    assert.equal(peerRow.ingress, 'sentinel-peer');
+    assert.equal(edgeRow.ingress, 'public');
+    assert.ok(Number.isFinite(peerRow.dispatch_ms) && peerRow.dispatch_ms <= peerRow.elapsed_ms);
+    return result;
   };
   const call = (who, name, args = {}) => rpc(who, 'tools/call', { name, arguments: args });
   const list = async who => (await rpc(who, 'tools/list')).tools;
@@ -205,4 +220,9 @@ test('signed-in MCP relay routes central preferences and the legacy store catalo
   assert.ok(degradedTools.some(t => t.name === 'price_history'));
   assert.ok(degradedTools.every(t => !t.name.startsWith('rami_')));
   assert.equal(body(await degraded({ op: 'call', principal: c('limited', 'shopper'), params: { name: 'server_info' } })).stores[rami].connected, false);
+  assert.ok(peerLog.some(line => JSON.parse(line).outcome === 'rpc_error'));
+  assert.equal(ingressLog.length, peerLog.length);
+  for (const line of [...ingressLog, ...peerLog]) {
+    assert.doesNotMatch(line, /relay-key|shopper|viewer|Bearer|fixture\.test/);
+  }
 });

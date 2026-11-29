@@ -2,7 +2,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { AccountMonitor } from './accounts.js';
 import { createTokenVerifier, oauthConfig } from './auth.js';
 import { createGroceryServer } from './app.js';
@@ -34,6 +33,7 @@ import { startPiShufersalLogin } from './web/pi-shufersal-login.js';
 import { PriceHistory, startTracker } from './history.js';
 import { recordSearchesWith, searchStore } from './search.js';
 import { parseListen, startHttpServer } from './http.js';
+import { createLoggedStdio } from './mcp-stdio-log.js';
 import { withTimeout } from './stores.js';
 import { BUILD, FULL_VERSION } from './version.js';
 
@@ -212,10 +212,11 @@ await withTimeout(
 ).catch((e) => log(e.message));
 
 let shuttingDown = false;
+let stdioTransport;
 async function shutdown(code = 0) {
   if (shuttingDown) return;
   shuttingDown = true;
-  await Promise.allSettled([...stores.map((s) => s.close()), storeBindings?.close()]);
+  await Promise.allSettled([...stores.map((s) => s.close()), storeBindings?.close(), stdioTransport?.close()]);
   process.exit(code);
 }
 process.on('SIGINT', () => void shutdown(130));
@@ -230,7 +231,7 @@ if (peer) {
 }
 if (httpListen) {
   const makeLoopbackServer = preserveLegacyOwner
-    ? () => createSentinelRelay({ userId: people.ownerId, role: 'owner', readOnly }, requestSentinel)
+    ? (_principal, requestId) => createSentinelRelay({ userId: people.ownerId, role: 'owner', readOnly }, requestSentinel, requestId)
     : () => createGroceryServer(stores, {
     readOnly, log, preferences, monitor, history, audit, delivery, cartJournal, userId: people?.ownerId,
     });
@@ -256,7 +257,7 @@ if (httpListen) {
             return signIn(db, { issuer: oauth.issuer, subject: claims.sub, email }, { ownerId, ownerEmail: process.env.GROCERY_OWNER_EMAIL, members });
           },
       },
-      makeServer: (who) => requestSentinel ? createSentinelRelay(readOnly ? { ...who, readOnly: true } : who, requestSentinel) : createGroceryServer(stores, {
+      makeServer: (who, requestId) => requestSentinel ? createSentinelRelay(readOnly ? { ...who, readOnly: true } : who, requestSentinel, requestId) : createGroceryServer(stores, {
         readOnly: readOnly || who.role === 'viewer',
         log,
         preferences: new DbPreferenceStore(db, who.userId),
@@ -278,7 +279,8 @@ if (httpListen) {
   // The SDK's stdio transport does not close on end of input, and the child
   // adapters' pipes would keep this process alive after the client leaves.
   process.stdin.on('end', () => void shutdown(0));
-  await server.connect(new StdioServerTransport());
+  stdioTransport = createLoggedStdio('stdio');
+  await server.connect(stdioTransport);
 }
 
 const summary = stores.map((s) => `${s.id}=${s.tools ? `${s.tools.length} tools` : 'unavailable'}`).join(', ');

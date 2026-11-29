@@ -22,6 +22,12 @@ docker compose -f compose.yaml -f compose.tunnel.yaml --profile auth config -q
 sudo nginx -t
 ```
 
+## MCP request diagnostics
+
+Pi's `grocery-http` and Sentinel's `sentinel` Compose services send structured MCP diagnostics to stderr. Both use Docker's `json-file` driver with two files of up to 5 MB per container. Inspect them with `docker compose logs grocery-http` or `docker compose logs sentinel` using the running project's Compose files and environment. Use the client-facing `x-grocery-request-id` to find the Pi ingress record and its Sentinel dispatch record if the request was relayed.
+
+Set `GROCERY_MCP_REQUEST_LOG=0` in the relevant project's environment to disable diagnostics on that service. To disable them on both sides, set it on both hosts. The stdio launcher and bridge write to the invoking client's stderr, whose retention is controlled by that client. The documented `docker compose run --rm` launcher removes the one-shot container and its Docker logs when it exits. [Fields and timing](../server/README.md#mcp-request-diagnostics)
+
 ## Private Sentinel and Pi deployment
 
 Run these from separate clean checkouts on each host. Keep their environment files outside Git. Both projects use the combined CI image published for amd64 and arm64. Replace the example with the same published `sha-<commit>` tag or `@sha256:<digest>` on both hosts. Record the image index digest and the manifest digest for each host's architecture with `docker buildx imagetools inspect <image>`.

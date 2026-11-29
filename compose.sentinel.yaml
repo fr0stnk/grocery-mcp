@@ -16,6 +16,10 @@ services:
       GROCERY_GATEWAY_PORT: ${GROCERY_GATEWAY_PORT:?Set the private port}
       GROCERY_SENTINEL_PORT: ${GROCERY_SENTINEL_PORT:?Set the loopback port}
       GROCERY_SENTINEL_RAMI_CART: ${GROCERY_SENTINEL_RAMI_CART:-0}
+      GROCERY_MCP_REQUEST_LOG: ${GROCERY_MCP_REQUEST_LOG:-1}
+    logging:
+      driver: json-file
+      options: {max-size: "5m", max-file: "2"}
     volumes:
       - sqlite:/data/grocery
     healthcheck:

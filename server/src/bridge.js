@@ -3,13 +3,13 @@
 // server, so the client shares its store sessions and starts instantly:
 //   docker exec -i grocery-mcp-grocery-http-1 node src/bridge.js
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import { createLoggedStdio } from './mcp-stdio-log.js';
 
 const url = new URL(process.env.GROCERY_BRIDGE_URL || `http://127.0.0.1:${process.env.GROCERY_BRIDGE_PORT || 8791}/mcp`);
 const log = (message) => process.stderr.write(`[grocery-bridge] ${message}\n`);
 
 const upstream = new StreamableHTTPClientTransport(url);
-const downstream = new StdioServerTransport();
+const downstream = createLoggedStdio('bridge');
 
 let closing = false;
 async function close(code = 0) {
@@ -21,7 +21,7 @@ async function close(code = 0) {
 
 downstream.onmessage = (message) => {
   upstream.send(message).catch((error) => {
-    log(`request failed: ${error.message}`);
+    log('MCP request failed');
     if (message.id !== undefined) {
       void downstream.send({
         jsonrpc: '2.0',
@@ -32,7 +32,7 @@ downstream.onmessage = (message) => {
   });
 };
 upstream.onmessage = (message) => void downstream.send(message);
-upstream.onerror = (error) => log(error.message);
+upstream.onerror = () => log('upstream transport error');
 
 // Like the server's stdio mode: leave when the client closes stdin.
 process.stdin.on('end', () => void close(0));
@@ -41,4 +41,4 @@ process.on('SIGTERM', () => void close(143));
 
 await upstream.start();
 await downstream.start();
-log(`relaying stdio to ${url}`);
+log('relaying stdio to the loopback MCP');

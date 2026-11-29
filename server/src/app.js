@@ -70,11 +70,11 @@ export function forwardedTools(stores, { readOnly }) {
 }
 
 /** A short log summary of one of our own tool calls, without personal data. */
-function describeCall(name, args, result) {
+function describeCall(name, result) {
   const storeState = Object.entries(result.stores ?? {})
     .map(([id, st]) => `${id}=${st.ok ? (st.stale ? 'stale' : st.cached ? 'cached' : 'live') : 'error'}`)
     .join(' ');
-  if (name === SEARCH_TOOL.name) return `"${String(args.query ?? '').slice(0, 60)}" ${storeState}`;
+  if (name === SEARCH_TOOL.name) return storeState;
   if (name === BASKET_TOOL.name) return `${result.items?.length ?? 0} items ${storeState}`;
   if (name === ADD_BASKET_TOOL.name) return `${result.store} ${result.dryRun ? 'dry run ' : ''}${result.requested} items${result.added != null ? `, ${result.added} added` : ''}`;
   return '';
@@ -146,7 +146,7 @@ export function createGroceryToolHandlers(stores, {
     try {
       audit(entry);
     } catch (error) {
-      log(`audit not recorded: ${error.message}`);
+      log('audit not recorded');
     }
   };
 
@@ -191,8 +191,7 @@ export function createGroceryToolHandlers(stores, {
           record({ tool: name, store: args.store, outcome: result.error.code, durationMs: Date.now() - started });
           return response;
         }
-        const summary = describeCall(name, args, result);
-        log(`call ${name} ${summary} in ${Date.now() - started} ms`);
+        const summary = describeCall(name, result);
         record({ tool: name, store: typeof args.store === 'string' ? args.store : null, outcome: 'ok', durationMs: Date.now() - started, details: summary });
         void refreshMissingTools();
         return response;
@@ -214,7 +213,6 @@ export function createGroceryToolHandlers(stores, {
     const started = Date.now();
     const mutation = route.store.id === 'rami-levy' && RAMI_CART_WRITES.has(route.tool.name);
     try {
-      log(`call ${name}`);
       const key = requestKey(args, mutation && RAMI_ADDS.has(route.tool.name));
       let result;
       if (mutation) {

@@ -48,6 +48,10 @@ docker compose run --rm -T grocery
 
 The named volumes preserve the Rami Levy basket, the Shufersal session and product choices, and the household preferences between runs. The combined server and the single-store services share the same volumes.
 
+## Request diagnostics
+
+The combined server writes one JSON line to stderr for each MCP HTTP request and each incoming stdio request or notification. Match the response's `x-grocery-request-id` to its log entry to diagnose handshake, authorization and tool errors. Set `GROCERY_MCP_REQUEST_LOG=0` in the service environment to turn off these lines and the response header. [Fields and timing](server/README.md#mcp-request-diagnostics)
+
 ## Database and master key
 
 The server keeps people, store accounts, preferences, prices and an audit log in SQLite (`grocery.db` in the `grocery-data` volume). Store sessions, phone numbers and addresses are encrypted with a master key that lives only in `.env` on the server:

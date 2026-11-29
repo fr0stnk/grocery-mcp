@@ -14,12 +14,13 @@ import { databaseFile, openDatabase } from './db/database.js';
 import { DbPreferenceStore } from './db/preferences.js';
 import { PriceHistory } from './history.js';
 import { startHttpServer } from './http.js';
+import { logSentinelDispatch, mcpRequestLogEnabled } from './mcp-request-log.js';
 import { createPeerClient, readPeerConfig, startPeer } from './peer.js';
 import { createShufersalPermitVerifier } from './sentinel-shufersal.js';
 import { LOGIN_OPERATIONS, personalShufersalEnabled } from './shufersal-login-contract.js';
 import { recordSearchesWith } from './search.js';
 
-export async function startSentinel({ port, file, catalog, remoteCart = null }) {
+export async function startSentinel({ port, file, catalog, remoteCart = null, requestLog }) {
   const db = await openDatabase(file);
   try {
     const { owner } = bootstrap(db, { env: {}, storeIds: [], dataDir: path.dirname(file) });
@@ -42,7 +43,7 @@ export async function startSentinel({ port, file, catalog, remoteCart = null }) 
       }
     };
     const server = await startHttpServer({
-      host: '127.0.0.1', port,
+      host: '127.0.0.1', port, ingress: 'private', requestLog,
       makeServer: () => createGroceryServer(stores, {
         readOnly: true, catalogOnly: true, monitor, preferences, history, remoteCart,
         delivery: store => catalog.request({ kind: 'delivery', store }),
@@ -70,7 +71,7 @@ export async function startSentinel({ port, file, catalog, remoteCart = null }) 
   }
 }
 
-export async function startSentinelPeer({ file, peer, requestPi = createPeerClient(peer), env = {}, now = Date.now }) {
+export async function startSentinelPeer({ file, peer, requestPi = createPeerClient(peer), env = {}, now = Date.now, requestLog }) {
   const db = await openDatabase(file);
   const history = new PriceHistory(undefined, { db });
   try {
@@ -82,10 +83,11 @@ export async function startSentinelPeer({ file, peer, requestPi = createPeerClie
     const authorizeLogin = personalShufersal ? createShufersalPermitVerifier(db) : null;
     const accountOrigin = accountRouting ? configuredAccountOrigin(env.GROCERY_PERSONAL_ACCOUNT_ORIGIN) : null;
     const dispatchTools = createSentinelPeerDispatcher({ db, history, requestPi, accountRouting, accountOrigin, personalShufersal, now });
+    const traceOptions = { enabled: mcpRequestLogEnabled(env), ...requestLog };
     const server = await startPeer(peer, request => {
       if (authorizeLogin && request?.op === LOGIN_OPERATIONS.authorize) return authorizeLogin(request);
       const account = accounts.get(request?.op);
-      return account ? account(request) : dispatchTools(request);
+      return account ? account(request) : logSentinelDispatch(request, dispatchTools, traceOptions);
     });
     recordSearchesWith(items => history.record(items));
     server.on('close', () => {
@@ -109,7 +111,7 @@ export async function runSentinel(env) {
   const gateway = 'http://' + host + ':' + gatewayPort;
   const catalog = createCatalogClient(gateway + CATALOG_PATH);
   const remoteCart = env.GROCERY_SENTINEL_RAMI_CART === '1' ? createCartClient(gateway + CART_PATH) : null;
-  await startSentinel({ port, file: databaseFile(env), catalog, remoteCart });
+  await startSentinel({ port, file: databaseFile(env), catalog, remoteCart, requestLog: { enabled: mcpRequestLogEnabled(env) } });
   void catalog.health();
   console.log('[grocery] Sentinel MCP ready' + (remoteCart ? ' with Rami Levy cart additions through Pi' : ' in read-only mode'));
 }
