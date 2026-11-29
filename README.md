@@ -194,11 +194,13 @@ CodeQL default setup scans the JavaScript, Python and workflow code on each push
 [`deploy.yml`](.github/workflows/deploy.yml) deploys a release to one server after that release's images are published. You can also start it from **Actions → Deploy → Run workflow**, optionally with a tag. It deploys the latest release by default. A deploy works like this:
 
 1. The runner joins your Tailscale network for the length of the job, using a `tag:ci` identity. No port is opened to the internet.
-2. It connects over SSH with a deploy key that the server only accepts for running [`scripts/deploy_receiver.py`](scripts/deploy_receiver.py) (`restrict,command=…`), and only from Tailscale addresses (`from="100.64.0.0/10,…"`). The server's host key is pinned.
+2. It connects over SSH with a deploy key restricted to the installed [deploy gate](scripts/deploy_gate.py) on the server (`restrict,command=…`), and only from Tailscale addresses (`from="100.64.0.0/10,…"`). The server's host key is pinned.
 3. It sends one JSON request on stdin with the release tag and the credentials from the GitHub environment **production**. Rami Levy's session tokens are not included.
-4. The receiver checks the request and backs up the files it will change. It writes `.env` and the tunnel files, checks out the tag, and pulls that version's images. It then restarts `grocery-http` and the tunnels and waits until each reports ready. If anything fails, it restores the backups and the previous commit.
+4. The gate runs the [receiver](scripts/deploy_receiver.py) while holding a deployment lock in single-host mode. The receiver checks the request and backs up the files it will change. It writes `.env` and the tunnel files, checks out the tag, and pulls that version's images. It then restarts `grocery-http` and the tunnels and waits until each reports ready. If anything fails, it restores the backups and the previous commit.
 
 The environment only accepts workflows from `main`, and its secrets are never given to pull requests from forks. Empty secrets leave the server's existing values unchanged.
+
+During a Sentinel production cutover the gate holds automatic release deployments, including manual dispatches of the single-host workflow. Update or roll back both hosts under the [cutover procedure](deploy/README.md#hold-single-host-deployments-during-cutover).
 
 **One-time setup:**
 

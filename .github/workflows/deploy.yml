@@ -2,7 +2,7 @@ name: Deploy
 
 # Deploys a release to the server after its images are published, or on demand.
 # The runner joins the tailnet briefly and sends one JSON request over SSH to
-# scripts/deploy_receiver.py, the only command the deploy key may run.
+# the installed gate, which starts scripts/deploy_receiver.py in single-host mode.
 on:
   workflow_run:
     workflows: ["Test and publish images"]

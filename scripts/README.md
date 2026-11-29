@@ -14,8 +14,9 @@ python3 -m unittest discover -s scripts/tests -v
 | [`setup_openai_tunnel.py`](setup_openai_tunnel.py) | Saves the OpenAI tunnel ID and runtime key for the ChatGPT connection. Run it on the server. |
 | [`sentinel-backup.sh`](sentinel-backup.sh) | Schedule or run an encrypted SQLite backup to private SFTP and restore from it into an empty Sentinel volume. |
 | [`central-write-guard.js`](../server/src/db/central-write-guard.js) | Inspect or apply the Pi central write guard with Node.js or the pinned Grocery image. See the [cutover procedure](../deploy/README.md#guard-the-pi-database-during-cutover). |
-| [`setup_deploy.py`](setup_deploy.py) | One-time setup for automatic deployment: GitHub environment, restricted deploy key, host key and credential copy. Run it from your computer. |
-| [`deploy_receiver.py`](deploy_receiver.py) | Applies a deployment on the server. It is the only command the deploy key may run. Python 3.8 compatible. |
+| [`setup_deploy.py`](setup_deploy.py) | Sets up the GitHub environment, restricted deploy key, deploy gate, host key and credential copy. Run it from your computer. |
+| [`deploy_gate.py`](deploy_gate.py) | Runs the restricted SSH command from a persistent location outside the checkout and holds a lock for each single-host deployment. |
+| [`deploy_receiver.py`](deploy_receiver.py) | Applies a single-host release on the server when the gate admits it. Python 3.8 compatible. |
 
 During cutover the Pi service requires its guard and Sentinel requires a writable database. Check both databases with `central-write-guard.js status` before routing clients. The [private peer configuration](../deploy/README.md#authenticated-cutover-backend) covers Sentinel's profile encryption key, member allowlist and compatibility for existing loopback clients.
 
@@ -115,7 +116,7 @@ python3 scripts/setup_deploy.py --host <ssh-host> --deploy-host <server-tailnet-
 ```
 
 1. It creates the GitHub environment `production` and limits it to `main`.
-2. It generates an ed25519 key and installs its public half on the server as `from="100.64.0.0/10,fd7a:115c:a1e0::/48",restrict,command="python3 <checkout>/scripts/deploy_receiver.py" … grocery-mcp-deploy`, replacing any earlier deploy key. The `from=` option limits the key to Tailscale addresses, so it is refused even if the server's SSH is reachable another way, such as a router port forward. Change it with `--key-from`. The private half becomes the `DEPLOY_SSH_KEY` secret, and the local copy is deleted.
+2. It installs the gate under `~/.local/state/grocery-deploy/`, generates an ed25519 key and installs its public half on the server with `restrict`, the gate as the forced command, and the configured Tailscale source ranges. The `from=` option limits the key even if SSH is reachable another way, such as a router port forward. Change it with `--key-from`. The private half becomes the `DEPLOY_SSH_KEY` secret, and the local copy is deleted.
 3. It stores the server's tailnet address, user and ed25519 host key as variables, so the workflow can verify the server.
 4. It reads the server's `.env` and tunnel files over SSH, and stores the Shufersal login, settings and tunnel keys as secrets and variables through `gh` on stdin. Values are never printed or passed as arguments. Rami Levy's session tokens are left on the server.
 
@@ -124,8 +125,11 @@ python3 scripts/setup_deploy.py --host <ssh-host> --deploy-host <server-tailnet-
 | `--checkout PATH` | The repository checkout on the server (default `~/grocery-mcp`) |
 | `--repo OWNER/NAME`, `--environment NAME` | Target repository and environment (defaults: this checkout's repository and `production`) |
 | `--skip-key`, `--skip-credentials` | Keep the current deploy key, or skip copying credentials |
+| `--install-gate-only` | Upgrade an existing deployment key's forced command in place, retaining the key, source restrictions and GitHub settings |
 
-`deploy_receiver.py` runs on the server for each deploy. It refuses Rami Levy session tokens, which belong to the server. It also refuses releases that do not contain the receiver itself, such as v0.1.0, because the deploy key runs it from the checkout. It accepts only a release tag, known setting names and the `main` or `extra` tunnel, and it rejects requests over 64 KiB. Each deploy goes like this:
+`deploy_gate.py` checks the host's deployment mode before starting the checkout's receiver. It returns `DEPLOY_BLOCKED` with a nonzero status while the operator has paused single-host updates during a [Sentinel cutover](../deploy/README.md#hold-single-host-deployments-during-cutover), while another deployment holds the lock, or when it cannot read deployment state.
+
+`deploy_receiver.py` refuses Rami Levy session tokens, which belong to the server. It also refuses releases that do not contain the receiver itself, such as v0.1.0. It accepts only a release tag, known setting names and the `main` or `extra` tunnel, and it rejects requests over 64 KiB. Each deploy goes like this:
 
 1. It backs up `.env` and the tunnel files, then writes the new values together with `GROCERY_IMAGE_TAG`.
 2. It checks out the tag and its submodules.

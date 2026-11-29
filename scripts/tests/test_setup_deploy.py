@@ -11,10 +11,11 @@ setup = load("setup_deploy")
 
 
 class SetupDeploy(unittest.TestCase):
-    def test_deploy_key_can_only_run_the_receiver_from_the_tailnet(self):
-        line = setup.authorized_key_line("ssh-ed25519 AAAAkey generated@laptop\n", "/usr/bin/python3", "/home/u/grocery-mcp")
-        self.assertEqual(line, 'from="100.64.0.0/10,fd7a:115c:a1e0::/48",restrict,command="/usr/bin/python3 /home/u/grocery-mcp/scripts/deploy_receiver.py" ssh-ed25519 AAAAkey grocery-mcp-deploy')
-        anywhere = setup.authorized_key_line("ssh-ed25519 AAAAkey x", "/usr/bin/python3", "/c", sources="")
+    def test_deploy_key_can_only_run_the_gate_from_the_tailnet(self):
+        gate = "/home/u/.local/state/grocery-deploy/gate.py"
+        line = setup.authorized_key_line("ssh-ed25519 AAAAkey generated@laptop\n", "/usr/bin/python3", "/home/u/grocery-mcp", gate)
+        self.assertEqual(line, 'from="100.64.0.0/10,fd7a:115c:a1e0::/48",restrict,command="/usr/bin/python3 /home/u/.local/state/grocery-deploy/gate.py /home/u/grocery-mcp" ssh-ed25519 AAAAkey grocery-mcp-deploy')
+        anywhere = setup.authorized_key_line("ssh-ed25519 AAAAkey x", "/usr/bin/python3", "/c", gate, sources="")
         self.assertTrue(anywhere.startswith('restrict,command='))
 
     def test_known_hosts_pins_the_deploy_address(self):
@@ -50,6 +51,25 @@ class SetupDeploy(unittest.TestCase):
             self.assertEqual(run(), "replaced")
             self.assertEqual((ssh / "authorized_keys").read_text(), "ssh-ed25519 AAAApersonal me@mac\nrestrict ssh-ed25519 AAAAnew grocery-mcp-deploy\n")
             self.assertEqual((ssh / "authorized_keys").stat().st_mode & 0o777, 0o600)
+
+    def test_install_gate_preserves_key_restrictions_and_active_hold_on_reinstall(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = pathlib.Path(directory)
+            gate = home / ".local" / "state" / "grocery-deploy" / "gate.py"
+            mode = gate.with_name("mode")
+            keys = home / ".ssh" / "authorized_keys"
+            keys.parent.mkdir()
+            old = 'command="/usr/bin/python3 /srv/grocery/scripts/deploy_receiver.py"'
+            new = setup.gate_command("/usr/bin/python3", "/srv/grocery", str(gate))
+            original = 'ssh-ed25519 AAAApersonal me@mac\nfrom="100.64.0.0/10",restrict,{} ssh-ed25519 AAAAkey grocery-mcp-deploy\n'
+            keys.write_text(original.format(old))
+            command = [sys.executable, "-c", setup.INSTALL_GATE, str(gate), setup.KEY_COMMENT, old, new]
+            for source in ["initial gate\n", "updated gate\n"]:
+                subprocess.run(command, env={"HOME": str(home)}, input=source, capture_output=True, text=True, check=True)
+                self.assertEqual(mode.read_text(), "single-host\n" if source.startswith("initial") else "cutover\n")
+                self.assertEqual(keys.read_text(), original.format(new))
+                self.assertEqual(gate.read_text(), source)
+                mode.write_text("cutover\n")
 
 
 if __name__ == "__main__":

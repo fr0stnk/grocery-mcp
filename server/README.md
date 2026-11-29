@@ -389,6 +389,8 @@ Sentinel's `/health` reports the MCP build, SQLite migration and WAL mode, gatew
 
 The [central write guard](../deploy/README.md#guard-the-pi-database-during-cutover) is an explicit database operation. On the guarded Pi file, SQLite rejects central writes from any ordinary database connection. Existing reads, store session updates and cart journal writes still work. Enable the guard only after draining the former central writers.
 
+Put the Pi [deploy gate](../deploy/README.md#hold-single-host-deployments-during-cutover) on hold before switching. The release workflow's single-host Compose configuration cannot recreate the two-host route.
+
 When `GROCERY_SENTINEL_BACKEND=1`, Pi starts with the guard and existing store bindings. It disables local price tracking. The existing token verifier runs on Pi. Sentinel links verified subjects to users already present in the cutover database and updates their sign-in timestamps. The private account page reads and saves the owner's profile and address on Sentinel. It also serves Pi's store login controls when Sentinel is unreachable.
 
 `GROCERY_SENTINEL_LEGACY_OWNER=1` retains the existing shared owner context for trusted callers on Pi's IPv4 loopback listener. That listener returns HTTP 503 by default with the cutover backend. Shared requests use the same owner ID and server read-only policy. The public listener still requires a verified token for each request. See the [account configuration](../deploy/README.md#authenticated-cutover-backend).

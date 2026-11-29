@@ -80,6 +80,26 @@ The switch requires Pi's central write guard and disables its local price tracke
 
 To withdraw the backend before opening central writes, drain both sides, unlock Pi and return the flag to `0` before recreating the Pi service with its previous pinned configuration. If Sentinel has written central data, follow the reverse-import procedure before reopening Pi's write routes.
 
+#### Hold single-host deployments during cutover
+
+The GitHub Deploy workflow and its automatic rollback use the single-host Compose files. Before changing data ownership, wait for any existing run to finish and put the restricted SSH deploy command behind the gate. On an existing Pi, the following setup updates only the forced command and installs the local gate. The current deploy key and its source restrictions carry over.
+
+```bash
+python3 scripts/setup_deploy.py --host <ssh-host> --install-gate-only
+```
+
+On Pi as the deployment user, set the mode under the same lock held by the release receiver. The gate rejects single-host requests before the receiver starts. Keep the state directory outside the checkout and leave the lock file in place.
+
+```bash
+deploy_state="$HOME/.local/state/grocery-deploy"
+flock --exclusive --wait 30 "$deploy_state/lock" sh -c '
+  umask 077
+  printf "%s\n" cutover > "$1/mode.next" && mv "$1/mode.next" "$1/mode"
+' sh "$deploy_state"
+```
+
+Verify the held command returns `DEPLOY_BLOCKED`. Keep the mode in `cutover` for coordinated two-host operations. Pin compatible images and the peer overlays on both hosts, verify both private routes and the database guards, and check the ordinary ingress after each change. A rollback to the previous paired images keeps this mode and the peer overlays. After a full return to Pi, verify the reverse import when needed, the Pi database is writable, and the previous single-host ingress and backup job work. Use the same locked command with `single-host` in place of `cutover` to re-enable the GitHub Deploy workflow.
+
 #### Guard the Pi database during cutover
 
 The guard persists in the source SQLite file and applies to existing and new connections. It protects users, identities, grants, preferences, delivery addresses, prices, audit rows, and store account identity and metadata. Existing store accounts can still update connection status, encrypted sessions, and verification fields. Local carts and their journal stay writable. The command supports Grocery schema migrations 1 through 3 and rejects incomplete guard state.

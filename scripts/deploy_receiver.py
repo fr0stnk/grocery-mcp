@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """Apply a deployment sent by GitHub Actions. Runs on the server.
 
-This script is the forced command of the deploy SSH key (see
-scripts/setup_deploy.py), so the key can do nothing else. It reads one JSON
-request from stdin:
+The forced SSH deploy command starts this script through the installed deploy
+gate (see scripts/setup_deploy.py). It reads one JSON request from stdin:
 
   {"ref": "v0.1.0",
    "env": {"SHUFERSAL_PASSWORD": "...", ...},
@@ -202,7 +201,7 @@ def deploy(request, root=ROOT, runner=run, ready=wait_ready):
     previous = runner(root, ["git", "rev-parse", "HEAD"]).strip()
     log("Deploying {} (current commit {})".format(request["ref"], previous[:7]))
     runner(root, ["git", "fetch", "--quiet", "--tags", "--force", "origin"])
-    # The deploy key runs this file from the checkout, so a release without it
+    # The gate runs this file from the checkout, so a release without it
     # would make every later deploy impossible.
     try:
         runner(root, ["git", "cat-file", "-e", "{}:scripts/deploy_receiver.py".format(request["ref"])])
