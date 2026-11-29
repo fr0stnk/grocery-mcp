@@ -7,6 +7,10 @@ services:
       GROCERY_PI_PEER_PORT: ${GROCERY_PI_PEER_PORT:?Set the private Pi peer port}
       GROCERY_SENTINEL_PEER_PORT: ${GROCERY_SENTINEL_PEER_PORT:?Set the private Sentinel peer port}
       GROCERY_PEER_TLS_DIR: /run/grocery-peer
+      GROCERY_CUTOVER_ISSUER: ${GROCERY_CUTOVER_ISSUER:-}
+      GROCERY_OWNER_EMAIL: ${GROCERY_OWNER_EMAIL:-}
+      GROCERY_OAUTH_USERS: ${GROCERY_OAUTH_USERS:-}
+      GROCERY_MASTER_KEY: ${GROCERY_MASTER_KEY:-}
     volumes:
       - ${GROCERY_PEER_CERT_DIR:?Set the Sentinel certificate directory}:/run/grocery-peer:ro
     healthcheck:

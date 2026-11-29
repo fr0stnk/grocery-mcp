@@ -36,7 +36,7 @@ export function knownIdentity(db, issuer, subject) {
  * the owner's store accounts in their role. Removing someone from the list, or
  * disabling them, refuses their next request.
  */
-export function signIn(db, { issuer, subject, email }, { ownerId, ownerEmail = null, members = new Map(), now = Date.now() }) {
+export function signIn(db, { issuer, subject, email }, { ownerId, ownerEmail = null, members = new Map(), now = Date.now(), existingUsersOnly = false }) {
   if (!issuer || !subject) throw forbidden('the token names no subject');
   const owner = db.prepare('SELECT id, email FROM users WHERE id = ?').get(ownerId);
   const ownerAddress = lower(ownerEmail) ?? lower(owner?.email);
@@ -51,6 +51,7 @@ export function signIn(db, { issuer, subject, email }, { ownerId, ownerEmail = n
     else if (members.has(address)) {
       userId = db.prepare('SELECT id FROM users WHERE lower(email) = ? AND id <> ?').get(address, ownerId)?.id ?? null;
       if (!userId) {
+        if (existingUsersOnly) throw forbidden('this member must be present in the cutover snapshot before signing in');
         userId = crypto.randomUUID();
         const role = members.get(address);
         transaction(db, () => {

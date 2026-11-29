@@ -42,7 +42,7 @@ function send(res, status, body, headers = {}) {
  * answers a missing or bad token with 401 and a challenge naming it, and a
  * person who may not use the server with 403. `makeServer` gets the principal.
  */
-export function startHttpServer({ host, port, path = '/mcp', makeServer, log = () => {}, auth = null, extraHosts = [], health = null }) {
+export function startHttpServer({ host, port, path = '/mcp', makeServer, log = () => {}, auth = null, extraHosts = [], health = null, unavailable = null }) {
   const hostNames = host === '0.0.0.0' || host === '::' ? null : [host, 'localhost', '127.0.0.1', ...extraHosts.filter(Boolean)];
   const metadataPaths = new Set(['/.well-known/oauth-protected-resource', `/.well-known/oauth-protected-resource${path}`]);
 
@@ -65,6 +65,7 @@ export function startHttpServer({ host, port, path = '/mcp', makeServer, log = (
     if (req.method !== 'POST') {
       return send(res, 405, { jsonrpc: '2.0', error: { code: -32000, message: 'Method not allowed' }, id: null }, { allow: 'POST' });
     }
+    if (unavailable) return send(res, 503, { error: 'temporarily_unavailable', error_description: unavailable });
 
     let principal = null;
     if (auth) {

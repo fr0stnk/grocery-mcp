@@ -159,6 +159,8 @@ The [private cutover backend](deploy/README.md#authenticated-cutover-backend) is
 
 The [Pi central write guard](deploy/README.md#guard-the-pi-database-during-cutover) gives an agreed cutover a persistent SQLite boundary. It blocks changes to the Pi copy of central data and keeps local store sessions, carts, and the cart journal writable.
 
+With the guard and the cutover backend enabled, Pi verifies signed-in clients and Sentinel stores their identity updates. The private account page uses Sentinel for profile and address data and Pi for store logins. Legacy ingress needs an explicit user binding before it can use this backend.
+
 ## Images and CI
 
 [`.github/workflows/tests.yml`](.github/workflows/tests.yml) runs on pushes and pull requests that change `server/` or `scripts/`, excluding Markdown. It has two jobs:

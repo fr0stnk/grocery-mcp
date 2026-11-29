@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import http from 'node:http';
 import net from 'node:net';
-import { getAddress, getProfile, saveAddress, saveProfile } from '../db/profile.js';
+import { createProfileStore } from '../db/profile.js';
 import { storeAccountsFor } from '../db/people.js';
 import { clearSession, effectiveStatus, saveSession } from '../db/sessions.js';
 import { StoreError } from '../normalize.js';
@@ -46,7 +46,7 @@ function readForm(req) {
  * them. `ctx` holds the database, the vault, the owner and a hook to restart a
  * store's adapter after its session changes.
  */
-export function accountHandler({ db, vault, ownerId, hostAllow, onSessionChange = () => {}, connectShufersal = null, csrfSecret = null, log = () => {}, now = () => Date.now() }) {
+export function accountHandler({ db, vault, ownerId, hostAllow, onSessionChange = () => {}, connectShufersal = null, csrfSecret = null, log = () => {}, now = () => Date.now(), profiles = createProfileStore(db, vault, ownerId) }) {
   // A secret derived from the master key keeps open pages working across restarts; otherwise one per process.
   const secret = csrfSecret ?? crypto.randomBytes(32);
   const csrf = (form) => crypto.createHmac('sha256', secret).update(`csrf:${form}`).digest('base64url');
@@ -56,18 +56,24 @@ export function accountHandler({ db, vault, ownerId, hostAllow, onSessionChange 
     return given.length === expected.length && crypto.timingSafeEqual(given, expected);
   };
 
-  const view = (flash = null) => {
+  const view = async (flash = null, skipProfile = false) => {
     const accounts = storeAccountsFor(db, ownerId).map((a) => ({ ...a, shown: effectiveStatus(a, now()) }));
-    return renderPage({ profile: getProfile(db, vault, ownerId), address: getAddress(db, vault, ownerId), accounts, csrf, flash, vaultReady: vault.available });
+    let details;
+    try {
+      if (!skipProfile) details = await profiles.read();
+    } catch (error) {
+      if (error.code !== 'PEER_UNAVAILABLE') throw error;
+    }
+    return renderPage({ ...details, profileUnavailable: !details, accounts, csrf, flash, vaultReady: vault.available });
   };
 
   const actions = {
-    profile: (form) => {
-      saveProfile(db, vault, ownerId, form);
+    profile: async (form) => {
+      await profiles.saveProfile(form);
       return 'Profile saved.';
     },
-    address: (form) => {
-      saveAddress(db, vault, ownerId, form);
+    address: async (form) => {
+      await profiles.saveAddress(form);
       return 'Address saved.';
     },
     'connect-rami-levy': (form) => {
@@ -116,13 +122,13 @@ export function accountHandler({ db, vault, ownerId, hostAllow, onSessionChange 
     if (!hostAllow(host)) return send(421, 'Unknown host', 'text/plain; charset=utf-8');
     const url = new URL(req.url, `http://${host}`);
     try {
-      if (req.method === 'GET' && url.pathname === '/account') return send(200, view());
+      if (req.method === 'GET' && url.pathname === '/account') return send(200, await view());
       if (req.method === 'GET' && url.pathname === '/') {
         res.writeHead(303, { location: '/account' });
         return res.end();
       }
       const action = url.pathname.startsWith('/account/') ? url.pathname.slice('/account/'.length) : null;
-      if (req.method !== 'POST' || !actions[action]) return send(404, 'Not found', 'text/plain; charset=utf-8');
+      if (req.method !== 'POST' || !Object.hasOwn(actions, action)) return send(404, 'Not found', 'text/plain; charset=utf-8');
       const origin = req.headers.origin;
       if (origin && origin !== `http://${host}` && origin !== `https://${host}`) return send(403, 'Cross-site form refused', 'text/plain; charset=utf-8');
       const form = await readForm(req);
@@ -130,11 +136,14 @@ export function accountHandler({ db, vault, ownerId, hostAllow, onSessionChange 
       try {
         const message = await actions[action](form);
         log(`account page: ${action} ok`);
-        return send(200, view({ ok: true, message }));
+        return send(200, await view({ ok: true, message }));
       } catch (error) {
         if (error.status) throw error;
         log(`account page: ${action} refused: ${error.code ?? 'error'}`);
-        return send(400, view({ ok: false, message: error.message }));
+        if (error.code === 'PEER_UNAVAILABLE') {
+          return send(503, await view({ ok: false, message: 'The profile service did not confirm the change. Reload the page to check.' }, true));
+        }
+        return send(400, await view({ ok: false, message: error.message }));
       }
     } catch (error) {
       return send(error.status ?? 500, error.status ? error.message : 'Something went wrong; see the server log.', 'text/plain; charset=utf-8');

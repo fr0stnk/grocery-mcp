@@ -49,7 +49,7 @@ function storeCard(a, csrf) {
   </article>`;
 }
 
-export function renderPage({ profile, address, accounts, csrf, flash, vaultReady }) {
+export function renderPage({ profile, address, accounts, csrf, flash, vaultReady, profileUnavailable = false }) {
   const a = address ?? {};
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Grocery account</title>
@@ -75,11 +75,11 @@ input:focus,textarea:focus,button:focus,summary:focus{outline:2px solid var(--ac
 code{font-family:ui-monospace,Menlo,monospace;font-size:.85em;background:var(--neutral-bg);padding:.05em .3em;border-radius:4px}
 .stores{display:grid;gap:.75rem}
 </style></head><body><main>
-<header><h1>Grocery account</h1><p class="lede">Your details, delivery address and store logins for Grocery MCP. Phone, address and logins are stored encrypted on this server.</p></header>
+<header><h1>Grocery account</h1><p class="lede">Your details, delivery address and store logins for Grocery MCP. Phone numbers, address details and store logins are encrypted.</p></header>
 ${flash ? `<p class="flash ${flash.ok ? 'ok' : 'err'}" role="status">${esc(flash.message)}</p>` : ''}
 ${vaultReady ? '' : '<p class="flash err">The server has no master key (GROCERY_MASTER_KEY), so the phone, address and logins cannot be saved yet.</p>'}
 <section><h2>Store logins</h2><div class="stores">${accounts.map((acc) => storeCard(acc, csrf)).join('') || '<p class="meta">No stores are configured on this server.</p>'}</div></section>
-<section><h2>Profile</h2>${form('profile', csrf, `<div class="grid">
+${profileUnavailable ? '<section><h2>Profile and delivery address</h2><p>These details are temporarily unavailable.</p></section>' : `<section><h2>Profile</h2>${form('profile', csrf, `<div class="grid">
   ${field('firstName', 'First name', profile.firstName, { required: true, autocomplete: 'given-name' })}
   ${field('lastName', 'Last name', profile.lastName, { required: true, autocomplete: 'family-name' })}
   ${field('email', 'Email', profile.email, { type: 'email', required: true, autocomplete: 'email' })}
@@ -91,6 +91,6 @@ ${vaultReady ? '' : '<p class="flash err">The server has no master key (GROCERY_
   ${field('apartment', 'Apartment', a.apartment, { required: true })}
   ${field('floor', 'Floor', a.floor)}
   ${field('entrance', 'Entrance', a.entrance)}
-  ${field('notes', 'Notes for the courier', a.notes, { wide: true })}</div>`, 'Save address')}</section>
+  ${field('notes', 'Notes for the courier', a.notes, { wide: true })}</div>`, 'Save address')}</section>`}
 </main></body></html>`;
 }

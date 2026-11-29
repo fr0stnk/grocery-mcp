@@ -17,6 +17,8 @@ python3 -m unittest discover -s scripts/tests -v
 | [`setup_deploy.py`](setup_deploy.py) | One-time setup for automatic deployment: GitHub environment, restricted deploy key, host key and credential copy. Run it from your computer. |
 | [`deploy_receiver.py`](deploy_receiver.py) | Applies a deployment on the server. It is the only command the deploy key may run. Python 3.8 compatible. |
 
+During cutover the Pi service requires its guard and Sentinel requires a writable database. Check both databases with `central-write-guard.js status` before routing clients. The [private peer configuration](../deploy/README.md#authenticated-cutover-backend) also covers Sentinel's profile encryption key and member allowlist.
+
 ## `set_rami_levy_tokens.py`
 
 On a server with the account page (`GROCERY_ACCOUNT_HTTP`), paste the same **Copy as cURL** there instead. The login is then kept encrypted in the database and takes priority over `.env`.

@@ -34,9 +34,17 @@ function rules(db) {
   return triggers;
 }
 
-function lockStatus(db, expected) {
-  const found = db.prepare("SELECT name, sql FROM sqlite_schema WHERE type = 'trigger' AND substr(name, 1, ?) = ?")
+function guardTriggers(db) {
+  return db.prepare("SELECT name, sql FROM sqlite_schema WHERE type = 'trigger' AND substr(name, 1, ?) = ?")
     .all(prefix.length, prefix);
+}
+
+export function hasCentralWriteGuard(db) {
+  return guardTriggers(db).length > 0;
+}
+
+function lockStatus(db, expected) {
+  const found = guardTriggers(db);
   if (!found.length) return false;
   if (found.length !== expected.size || found.some(({ name, sql }) => sql !== expected.get(name))) {
     throw new Error('The central write guard is incomplete or has unexpected rules');

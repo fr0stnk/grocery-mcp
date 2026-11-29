@@ -6,7 +6,9 @@ import { CATALOG_PATH, CATALOG_STORES, createCatalogClient, listenPort, tailnetA
 import { CART_PATH, createCartClient } from './cart-rpc.js';
 import { STORE_DEFS } from './config.js';
 import { createSentinelPeerDispatcher } from './cutover.js';
+import { createSentinelAccountOperations } from './cutover-accounts.js';
 import { bootstrap } from './db/bootstrap.js';
+import { hasCentralWriteGuard } from './db/central-write-guard.js';
 import { databaseFile, openDatabase } from './db/database.js';
 import { DbPreferenceStore } from './db/preferences.js';
 import { PriceHistory } from './history.js';
@@ -65,11 +67,17 @@ export async function startSentinel({ port, file, catalog, remoteCart = null }) 
   }
 }
 
-export async function startSentinelPeer({ file, peer, requestPi = createPeerClient(peer) }) {
+export async function startSentinelPeer({ file, peer, requestPi = createPeerClient(peer), env = {} }) {
   const db = await openDatabase(file);
   const history = new PriceHistory(undefined, { db });
   try {
-    const server = await startPeer(peer, createSentinelPeerDispatcher({ db, history, requestPi }));
+    if (hasCentralWriteGuard(db)) throw new Error('The Sentinel cutover database is protected against central writes');
+    const accounts = createSentinelAccountOperations(db, env);
+    const dispatchTools = createSentinelPeerDispatcher({ db, history, requestPi });
+    const server = await startPeer(peer, request => {
+      const account = accounts.get(request?.op);
+      return account ? account(request) : dispatchTools(request);
+    });
     recordSearchesWith(items => history.record(items));
     server.on('close', () => {
       recordSearchesWith(null);
@@ -84,7 +92,7 @@ export async function startSentinelPeer({ file, peer, requestPi = createPeerClie
 
 export async function runSentinel(env) {
   const peer = readPeerConfig(env, 'sentinel');
-  if (peer) return startSentinelPeer({ file: databaseFile(env), peer });
+  if (peer) return startSentinelPeer({ file: databaseFile(env), peer, env });
   const host = tailnetAddress(env.GROCERY_PI_ADDRESS);
   const gatewayPort = listenPort(env.GROCERY_GATEWAY_PORT);
   const port = listenPort(env.GROCERY_SENTINEL_PORT);

@@ -72,7 +72,13 @@ Each host needs a separate leaf certificate with client and server authenticatio
 
 Leave `GROCERY_SENTINEL_BACKEND=0` at the current Pi ingress during rehearsal. Exercise the relay with a separate authenticated fixture and test `owner`, `shopper`, `viewer`, a disabled user and a revoked store grant. Verify the published catalog for each, the private peer `/health` using the opposite certificate, central preference isolation, and the user ID on a test cart journal row. Inspect the ordinary Pi and Sentinel health endpoints before and after.
 
-For a later agreed cutover, `GROCERY_SENTINEL_BACKEND=1` selects Sentinel only at Pi's existing signed-in MCP entry point. Local unauthenticated listeners and tunnels need their own trusted user binding before routing. The backend switch follows the separate data-ownership and write-drain procedure. To withdraw the backend before opening central writes, return the flag to `0` and recreate that Pi service with its previous pinned configuration. If Sentinel has written central data, first follow the reverse-import procedure for the working database.
+For an agreed cutover, `GROCERY_SENTINEL_BACKEND=1` selects Sentinel at Pi's existing signed-in entry point. Pi verifies the token and passes the verified issuer, subject and, when linking an identity, verified email over the private peer. On Sentinel set `GROCERY_CUTOVER_ISSUER` to the existing verified issuer. Copy the owner email and allowed member roles into the private Sentinel environment through `GROCERY_OWNER_EMAIL` and `GROCERY_OAUTH_USERS`. Keep the Pi roles in sync with this configuration for store access. Prepare the projected users and their store grants before cutover. A member who is absent from the snapshot must be provisioned before signing in.
+
+Configure a separate `GROCERY_MASTER_KEY` on Sentinel for profile and address encryption. Rewrap any imported encrypted fields for this key before starting the service. Store login sessions and the Pi master key stay on Pi. The private account page continues to use Pi for store logins. Its profile and address controls report an unavailable peer without writing to Pi. The signed-in `/health` checks Sentinel account readiness in this mode.
+
+The switch requires Pi's central write guard and disables its local price tracker. The unauthenticated loopback MCP returns HTTP 503 in this mode and retains `/health` for process checks. Its bridge and tunnel clients require their own trusted user bindings before they can participate. Do not enable the switch while those clients still need the shared loopback entry point. Follow the separate data-ownership and write-drain procedure.
+
+To withdraw the backend before opening central writes, drain both sides, unlock Pi and return the flag to `0` before recreating the Pi service with its previous pinned configuration. If Sentinel has written central data, follow the reverse-import procedure before reopening Pi's write routes.
 
 #### Guard the Pi database during cutover
 
@@ -88,7 +94,7 @@ node src/db/central-write-guard.js status /data/grocery/rehearsal.db
 node src/db/central-write-guard.js lock /data/grocery/rehearsal.db
 ```
 
-Check `locked: true` on the Pi copy and `locked: false` on the Sentinel copy before opening central writes on Sentinel. Import authorized rows into a migrated destination. A full SQLite backup of a guarded file also carries its triggers. Finish routing or disabling old Pi central writers before opening traffic. In particular, the legacy local MCP, the account page's profile and address actions, and the local sign-in identity updates use Pi SQLite in the standard deployment.
+Check `locked: true` on the Pi copy and `locked: false` on the Sentinel copy before opening central writes on Sentinel. Import authorized rows into a migrated destination. A full SQLite backup of a guarded file also carries its triggers. Finish routing or disabling old Pi central writers before opening traffic.
 
 For a return to Pi, first close central writes on Sentinel and preserve its final snapshot. With old writers still drained, unlock the Pi database, run the reverse import if required, verify the result, and only then reopen the Pi routes.
 

@@ -8,13 +8,15 @@ import { createTokenVerifier, oauthConfig } from './auth.js';
 import { createGroceryServer } from './app.js';
 import { createStores } from './config.js';
 import { createPiPeerDispatcher, createSentinelRelay } from './cutover.js';
+import { createRemoteAccountHealth, createRemoteProfileStore, createRemoteSignIn } from './cutover-accounts.js';
 import { createDelivery } from './delivery.js';
 import { PreferenceStore } from './preferences.js';
 import { bootstrap } from './db/bootstrap.js';
+import { centralWriteStatus, hasCentralWriteGuard } from './db/central-write-guard.js';
 import { databaseFile, openDatabase } from './db/database.js';
 import { createCartJournal } from './db/cart-syncs.js';
 import { knownIdentity, parseMembers, signIn } from './db/identities.js';
-import { recordAudit } from './db/people.js';
+import { loadPiStoreBindings, recordAudit } from './db/people.js';
 import { DbPreferenceStore } from './db/preferences.js';
 import { createVault } from './db/vault.js';
 import { loadSession, refreshSession } from './db/sessions.js';
@@ -49,12 +51,14 @@ const STORE_ENV = { shufersal: { SHUFERSAL_PASSWORD_TOOL: '1' } };
 for (const s of stores) Object.assign(s.env, STORE_ENV[s.id] ?? {});
 const monitor = new AccountMonitor();
 const delivery = createDelivery(process.env);
-const historyOff = /^(0|false|no|off)$/i.test(process.env.GROCERY_PRICE_HISTORY ?? '');
 // Fails at startup when sign-in is half configured, rather than serving the public listener without it.
 const oauth = oauthConfig(process.env);
 const peer = readPeerConfig(process.env, 'pi');
 const routeSentinel = process.env.GROCERY_SENTINEL_BACKEND === '1';
 if (routeSentinel && (!peer || !oauth || !httpListen)) throw new Error('The Sentinel backend requires the signed-in HTTP entry point and a private peer');
+const requestSentinel = routeSentinel ? createPeerClient(peer) : null;
+const requestSentinelAccount = routeSentinel ? createPeerClient({ ...peer, timeoutMs: 8000 }) : null;
+const historyOff = routeSentinel || /^(0|false|no|off)$/i.test(process.env.GROCERY_PRICE_HISTORY ?? '');
 const members = oauth || peer ? parseMembers(process.env.GROCERY_OAUTH_USERS) : null;
 
 // The database holds people, store accounts, preferences, prices and the audit
@@ -65,18 +69,28 @@ let audit = () => {};
 let auditFor = () => audit;
 let people = null;
 let cartJournal = null;
+let guardedSource = false;
 try {
   const file = databaseFile();
   const db = await openDatabase(file);
-  const { owner, accounts } = bootstrap(db, { storeIds: stores.map((s) => s.id), dataDir: path.dirname(file), log });
+  guardedSource = hasCentralWriteGuard(db);
+  if (routeSentinel ? !centralWriteStatus(db).locked : guardedSource) {
+    throw new Error('The Pi central write guard and Sentinel backend must be enabled together');
+  }
+  const storeIds = stores.map(s => s.id);
+  const { owner, accounts } = routeSentinel
+    ? loadPiStoreBindings(db, storeIds)
+    : bootstrap(db, { storeIds, dataDir: path.dirname(file), log });
   const accountOf = new Map(accounts.map((a) => [a.store, a.id]));
   for (const store of stores) store.storeAccountId = accountOf.get(store.id);
   cartJournal = createCartJournal(db, file);
-  preferences = new DbPreferenceStore(db, owner.id);
-  history = historyOff ? null : new PriceHistory(undefined, { db });
-  auditFor = (userId) => ({ tool, store, outcome, durationMs, details }) =>
-    recordAudit(db, { userId, storeAccountId: accountOf.get(store) ?? null, tool, outcome, durationMs, details });
-  audit = auditFor(owner.id);
+  if (!routeSentinel) {
+    preferences = new DbPreferenceStore(db, owner.id);
+    history = historyOff ? null : new PriceHistory(undefined, { db });
+    auditFor = (userId) => ({ tool, store, outcome, durationMs, details }) =>
+      recordAudit(db, { userId, storeAccountId: accountOf.get(store) ?? null, tool, outcome, durationMs, details });
+    audit = auditFor(owner.id);
+  }
   people = { db, ownerId: owner.id };
   const vault = createVault();
   log(`database ${file}: ${accounts.length} store accounts${vault.available ? `, master key v${vault.keyVersion}` : ', no master key yet (GROCERY_MASTER_KEY)'}`);
@@ -147,6 +161,7 @@ try {
     const { host, port } = parseListen(process.env.GROCERY_ACCOUNT_HTTP);
     await startAccountServer({
       host, port, db, vault, ownerId: owner.id, log,
+      profiles: requestSentinelAccount ? createRemoteProfileStore(requestSentinelAccount, owner.id) : undefined,
       extraHosts: (process.env.GROCERY_ACCOUNT_HOSTS ?? '').split(','),
       connectShufersal,
       csrfSecret: process.env.GROCERY_MASTER_KEY ? crypto.createHmac('sha256', process.env.GROCERY_MASTER_KEY).update('grocery account page csrf v1').digest() : null,
@@ -158,6 +173,7 @@ try {
     });
   }
 } catch (error) {
+  if (routeSentinel || guardedSource) throw error;
   log(`database unavailable, using the preferences and price files: ${error.message}`);
 }
 if (history) recordSearchesWith((items) => history.record(items));
@@ -184,12 +200,10 @@ if (peer) {
   if (!people || !cartJournal) throw new Error('The private Pi peer needs the cart journal database');
   await startPeer(peer, createPiPeerDispatcher({ db: people.db, stores, members, cartJournal, delivery, monitor, history, readOnly }));
 }
-const requestSentinel = routeSentinel ? createPeerClient(peer) : null;
-
 if (httpListen) {
   await startHttpServer({ ...httpListen, makeServer: () => createGroceryServer(stores, {
     readOnly, log, preferences, monitor, history, audit, delivery, cartJournal, userId: people?.ownerId,
-  }), log });
+  }), log, unavailable: routeSentinel ? 'This MCP ingress requires a trusted user binding for Sentinel.' : null });
   if (oauth && !people) log('sign-in is configured but the database is unavailable, so the public listener is not started');
   else if (oauth) {
     const verify = createTokenVerifier({ issuer: oauth.issuer, audience: oauth.audience });
@@ -197,13 +211,16 @@ if (httpListen) {
     await startHttpServer({
       ...parseListen(oauth.listen),
       extraHosts: [oauth.publicHost],
+      health: requestSentinelAccount ? createRemoteAccountHealth(requestSentinelAccount, ownerId, oauth.issuer) : null,
       auth: {
         config: oauth,
-        authenticate: async (token) => {
-          const claims = await verify(token);
-          const email = knownIdentity(db, oauth.issuer, claims.sub) ? null : await verify.email(token, claims);
-          return signIn(db, { issuer: oauth.issuer, subject: claims.sub, email }, { ownerId, ownerEmail: process.env.GROCERY_OWNER_EMAIL, members });
-        },
+        authenticate: requestSentinelAccount
+          ? createRemoteSignIn({ request: requestSentinelAccount, ownerId, issuer: oauth.issuer, verify })
+          : async (token) => {
+            const claims = await verify(token);
+            const email = knownIdentity(db, oauth.issuer, claims.sub) ? null : await verify.email(token, claims);
+            return signIn(db, { issuer: oauth.issuer, subject: claims.sub, email }, { ownerId, ownerEmail: process.env.GROCERY_OWNER_EMAIL, members });
+          },
       },
       makeServer: (who) => requestSentinel ? createSentinelRelay(readOnly ? { ...who, readOnly: true } : who, requestSentinel) : createGroceryServer(stores, {
         readOnly: readOnly || who.role === 'viewer',

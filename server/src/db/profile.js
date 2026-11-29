@@ -26,6 +26,14 @@ export function normalizePhone(value) {
 const phoneContext = (userId) => `users:${userId}:phone`;
 const addressContext = (id) => `addresses:${id}:line`;
 
+export function createProfileStore(db, vault, userId) {
+  return {
+    read: () => ({ profile: getProfile(db, vault, userId), address: getAddress(db, vault, userId) }),
+    saveProfile: fields => saveProfile(db, vault, userId, fields),
+    saveAddress: fields => saveAddress(db, vault, userId, fields),
+  };
+}
+
 /** The owner's profile. The phone is decrypted only for display on the account page. */
 export function getProfile(db, vault, userId) {
   const u = db.prepare('SELECT id, email, phone_enc, first_name, last_name FROM users WHERE id = ?').get(userId);

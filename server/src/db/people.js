@@ -11,12 +11,33 @@ const AUDIT_KEEP_DAYS = 400;
  */
 export const LOCAL_OWNER_SUB = 'local:owner';
 
+export function findLocalOwner(db) {
+  return db.prepare('SELECT * FROM users WHERE idp_sub = ?').get(LOCAL_OWNER_SUB);
+}
+
 export function ensureLocalOwner(db, env = process.env) {
-  const found = db.prepare('SELECT * FROM users WHERE idp_sub = ?').get(LOCAL_OWNER_SUB);
+  const found = findLocalOwner(db);
   if (found) return found;
   const user = { id: crypto.randomUUID(), idp_sub: LOCAL_OWNER_SUB, email: env.GROCERY_OWNER_EMAIL || null, created_at: now() };
   db.prepare('INSERT INTO users (id, idp_sub, email, created_at) VALUES (?, ?, ?, ?)').run(user.id, user.idp_sub, user.email, user.created_at);
   return db.prepare('SELECT * FROM users WHERE id = ?').get(user.id);
+}
+
+function ownedStoreAccounts(db, store, ownerId) {
+  return db
+    .prepare("SELECT * FROM store_accounts WHERE store = ? AND owner_user_id = ? ORDER BY (session_enc IS NOT NULL) DESC, (status = 'environment') ASC, created_at ASC")
+    .all(store, ownerId);
+}
+
+export function loadPiStoreBindings(db, stores) {
+  const owner = findLocalOwner(db);
+  if (!owner || owner.disabled_at) throw new Error('The Pi cutover database requires an active owner');
+  const accounts = stores.map(store => {
+    const [account] = ownedStoreAccounts(db, store, owner.id);
+    if (!account) throw new Error(`The Pi cutover database has no ${store} store account`);
+    return account;
+  });
+  return { owner, accounts };
 }
 
 /**
@@ -29,9 +50,7 @@ export function ensureLocalOwner(db, env = process.env) {
  */
 export function ensureEnvironmentStoreAccount(db, store, ownerId) {
   return transaction(db, () => {
-    const owned = db
-      .prepare("SELECT * FROM store_accounts WHERE store = ? AND owner_user_id = ? ORDER BY (session_enc IS NOT NULL) DESC, (status = 'environment') ASC, created_at ASC")
-      .all(store, ownerId);
+    const owned = ownedStoreAccounts(db, store, ownerId);
     if (owned.length) {
       const [keep, ...rest] = owned;
       const remove = db.prepare("DELETE FROM store_accounts WHERE id = ? AND status = 'environment' AND session_enc IS NULL");

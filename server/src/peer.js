@@ -85,14 +85,14 @@ export function startPeer({ host, port, peer, ca, cert, key, peerFingerprint }, 
   });
 }
 
-export function createPeerClient({ peer, remotePort, ca, cert, key, peerFingerprint }) {
+export function createPeerClient({ peer, remotePort, ca, cert, key, peerFingerprint, timeoutMs = 125_000 }) {
   const agent = new https.Agent({ keepAlive: true, maxSockets: 32, maxCachedSessions: 0 });
   return (request) => new Promise((resolve, reject) => {
     const unavailable = () => new StoreError('The remote peer did not confirm this request. Retry a keyed write only with the same key and arguments. Inspect the cart before retrying an unkeyed write.', 'PEER_UNAVAILABLE');
     const body = JSON.stringify(request);
     const req = https.request({
       host: peer, port: remotePort, path: ENDPOINT, method: 'POST', ca, cert, key, agent,
-      minVersion: 'TLSv1.3', rejectUnauthorized: true, signal: AbortSignal.timeout(125_000),
+      minVersion: 'TLSv1.3', rejectUnauthorized: true, signal: AbortSignal.timeout(timeoutMs),
       // A fingerprint pins the service even if the private CA has other leaf certificates.
       checkServerIdentity: (_host, cert) => fingerprint(cert.fingerprint256) === peerFingerprint
         ? undefined : new Error('Unexpected peer certificate'),
