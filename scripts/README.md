@@ -20,6 +20,8 @@ python3 -m unittest discover -s scripts/tests -v
 
 During cutover the Pi service requires its guard and Sentinel requires a writable database. Check both databases with `central-write-guard.js status` before routing clients. The [private peer configuration](../deploy/README.md#authenticated-cutover-backend) covers Sentinel's profile encryption key, member allowlist and compatibility for existing loopback clients.
 
+The personal account pilot has a separate local HTTPS stand and acceptance command under `server/`. Both use a test OIDC issuer and disposable Sentinel and Pi databases. [Run the personal account stand](../server/README.md#personal-account-stand)
+
 ## `set_rami_levy_tokens.py`
 
 On a server with the account page (`GROCERY_ACCOUNT_HTTP`), paste the same **Copy as cURL** there instead. The login is then kept encrypted in the database and takes priority over `.env`.

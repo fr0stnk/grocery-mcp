@@ -1,0 +1,25 @@
+# Optional personal account on the same Sentinel project and SQLite volume.
+services:
+  personal-account:
+    image: ${GROCERY_PINNED_IMAGE:?Use a GHCR digest or SHA tag}
+    command: ["node", "src/web/personal-account.js"]
+    profiles: [personal-account]
+    network_mode: host
+    restart: unless-stopped
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      GROCERY_CUTOVER_ISSUER: ${GROCERY_CUTOVER_ISSUER:-}
+      GROCERY_MASTER_KEY: ${GROCERY_MASTER_KEY:-}
+      GROCERY_MASTER_KEYS_OLD: ${GROCERY_MASTER_KEYS_OLD:-}
+      GROCERY_OWNER_EMAIL: ${GROCERY_OWNER_EMAIL:-}
+      GROCERY_OAUTH_USERS: ${GROCERY_OAUTH_USERS:-}
+      GROCERY_PERSONAL_ACCOUNT_ORIGIN: ${GROCERY_PERSONAL_ACCOUNT_ORIGIN:-}
+      GROCERY_PERSONAL_ACCOUNT_PORT: ${GROCERY_PERSONAL_ACCOUNT_PORT:-18997}
+      GROCERY_PERSONAL_ACCOUNT_CLIENT_ID: ${GROCERY_PERSONAL_ACCOUNT_CLIENT_ID:-}
+      GROCERY_PERSONAL_ACCOUNT_CLIENT_SECRET: ${GROCERY_PERSONAL_ACCOUNT_CLIENT_SECRET:-}
+      GROCERY_PERSONAL_ACCOUNT_INVITES: ${GROCERY_PERSONAL_ACCOUNT_INVITES:-}
+    volumes:
+      - sqlite:/data/grocery

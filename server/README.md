@@ -293,7 +293,7 @@ With `GROCERY_ACCOUNT_HTTP` set (HTTP mode only), the server also serves `/accou
   - Shufersal is connected with its email or ID and password. The server passes them to the adapter's host-only `login_with_password` tool (enabled with `SHUFERSAL_PASSWORD_TOOL=1` and never forwarded to clients), which logs in and saves the cookie jar. The server encrypts the jar into the store account. The password is used for that one login and is not stored, logged or shown again. When the session expires, log in on the page again.
   - The adapter renews Shufersal's cookies in its cookie file as it works. The server copies a newer file into the vault every 10 minutes, and restores the file from the vault only when it is missing, for example on a new volume. Disconnecting deletes both.
   - To keep no Shufersal password on the server, remove `SHUFERSAL_USERNAME` and `SHUFERSAL_PASSWORD` from `.env` after connecting, and from the GitHub `production` environment, since deploys write those secrets back into `.env`. Without them the adapter cannot log in by itself, so an expired session means logging in on the page.
-- **No sign-in yet** (sign-in comes with OAuth), so the listener is the protection:
+- **Local owner access** uses the listener as its boundary:
   - It refuses to start on anything but loopback or the tailnet (100.64.0.0/10, fd7a:115c:a1e0::/48).
   - It answers only to its own address, `localhost`, `127.0.0.1` and the names in `GROCERY_ACCOUNT_HOSTS`, which blocks DNS rebinding.
   - Every form carries a CSRF token and is refused from another origin.
@@ -303,6 +303,30 @@ With `GROCERY_ACCOUNT_HTTP` set (HTTP mode only), the server also serves `/accou
   ```sh
   ssh -N -L 8795:<tailnet address>:8795 <server>
   ```
+
+### Invited personal account on Sentinel
+
+The opt-in personal account serves `/account` on a separate loopback listener for an HTTPS proxy. It uses a dedicated confidential OIDC client with authorization code, S256 PKCE and nonce validation. The callback uses single-use state bound to the browser's login cookie. The ID token signature, issuer and audience are verified. First sign-in requires an invited email verified by the issuer. The server accepts a verified UserInfo email only when its subject matches the ID token. [OpenID Connect Core](https://openid.net/specs/openid-connect-core-1_0.html#IDTokenValidation) · [Pilot configuration](../deploy/README.md#personal-account-pilot)
+
+First sign-in creates one Grocery profile on Sentinel with zero store grants. Repeat sign-in resolves the stored `(issuer, subject)` binding. Existing owner and household members with a binding keep their profile and existing access rules. An invite entry selects the personal account only. Removing the entry and restarting the pilot withdraws personal access for a user who depends on that entry. Disabling a user in SQLite also blocks the next request from an open session.
+
+Users edit their own name, phone and delivery address. The verified sign-in email is read-only. Profile and address edits use the existing encryption for phone and address details. Each write checks its origin and a form token tied to the current session. Login cookies last 10 minutes and session cookies last 8 hours. Both are `HttpOnly`, `Secure`, and `SameSite=Lax`. A service restart requires a fresh browser sign-in. User IDs and profiles persist in SQLite.
+
+### Personal account stand
+
+From `server/` with Node.js and OpenSSL installed, run the standalone HTTPS fixture or its automated acceptance scenario.
+
+```bash
+npm run account:stand
+```
+
+Open the account URL printed by the command in a disposable browser profile that trusts the printed test certificate. Choose `first` or `second` at the test issuer. Open another browser profile to inspect the two accounts independently. The fixture creates fresh, separate Sentinel and Pi databases and deletes them on normal shutdown.
+
+```bash
+npm run test:account
+```
+
+The automated scenario checks first and repeat sign-in, refusal of unknown and disabled users, cookie and callback handling, cross-session form rejection, profile isolation and compatibility with the Pi guard. Set `GROCERY_TEST_SENTINEL_DIR` and `GROCERY_TEST_PI_DIR` to existing writable test mounts when running in a container. The fixture creates a disposable subdirectory in each mount. If the container lacks OpenSSL, point `GROCERY_TEST_TLS_DIR` to a read-only test certificate directory containing `local-cert.pem` and `local-key.pem` for `localhost` and `127.0.0.1`.
 
 ## Errors
 

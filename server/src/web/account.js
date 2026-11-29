@@ -9,10 +9,18 @@ import { ramiSessionFromCurl } from '../rami-curl.js';
 import { renderPage } from './pages.js';
 
 const MAX_BODY = 64 * 1024;
+export const ACCOUNT_HEADERS = {
+  'cache-control': 'no-store',
+  'x-content-type-options': 'nosniff',
+  // no-referrer makes Chrome send Origin: null on the page's own forms.
+  'referrer-policy': 'same-origin',
+  'x-frame-options': 'DENY',
+  'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+};
 
 /**
- * The account page has no sign-in until OAuth arrives (plan phase 3), so the
- * address it listens on is its only protection: loopback, or the tailnet
+ * The local owner's account page uses its listening address as its boundary.
+ * Permit loopback or the tailnet
  * (100.64.0.0/10, fd7a:115c:a1e0::/48), never 0.0.0.0 or a public address.
  */
 export function allowedListenHost(host) {
@@ -25,7 +33,7 @@ export function allowedListenHost(host) {
   return false;
 }
 
-function readForm(req) {
+export function readForm(req) {
   return new Promise((resolve, reject) => {
     let size = 0;
     const chunks = [];
@@ -107,13 +115,8 @@ export function accountHandler({ db, vault, ownerId, hostAllow, onSessionChange 
   return async function handle(req, res) {
     const send = (status, body, type = 'text/html; charset=utf-8') => {
       res.writeHead(status, {
+        ...ACCOUNT_HEADERS,
         'content-type': type,
-        'cache-control': 'no-store',
-        'x-content-type-options': 'nosniff',
-        // no-referrer makes Chrome send `Origin: null` on the page's own forms, which the origin check refuses.
-        'referrer-policy': 'same-origin',
-        'x-frame-options': 'DENY',
-        'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
       });
       res.end(body);
     };

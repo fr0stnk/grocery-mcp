@@ -1,6 +1,6 @@
 {
   "name": "grocery-mcp",
-  "version": "0.19.3",
+  "version": "0.20.0",
   "private": true,
   "description": "One MCP server for Rami Levy and Shufersal",
   "type": "module",
@@ -10,12 +10,15 @@
   },
   "scripts": {
     "start": "node src/index.js",
+    "account:stand": "node test/fixtures/personal-account-stand.js",
     "test": "node --test test/*.test.js",
+    "test:account": "node --test test/personal-account.test.js",
     "coverage": "node --test --experimental-test-coverage --test-coverage-exclude='test/**' --test-coverage-lines=95 --test-coverage-branches=80 --test-coverage-functions=85 test/*.test.js",
     "lint": "eslint ."
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.32.2"
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "openid-client": "6.9.1"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.5",

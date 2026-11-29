@@ -122,6 +122,28 @@ For a return to Pi, first close central writes on Sentinel and preserve its fina
 node src/db/central-write-guard.js unlock /data/grocery/rehearsal.db
 ```
 
+### Personal account pilot
+
+`compose.sentinel-account.yaml` adds the optional `personal-account` service to a Sentinel project. It shares that project's `sqlite` volume and listens on `127.0.0.1` on a separate port. The base Sentinel service and the Pi owner page use their existing entry points. Use a separate project, environment file and writable SQLite volume for the pilot. The application requires an existing active owner profile and refuses a database with the Pi central write guard.
+
+Register a confidential OIDC client with the exact callback `https://account.example.com/account/callback`. Set the same issuer as the Sentinel project through `GROCERY_CUTOVER_ISSUER`. The code exchange uses `client_secret_post` over TLS. Set the client credentials, account origin and test invitations in the private environment using [the example](sentinel-account.env.example). Keep the Sentinel profile encryption key and any retired keys available through `GROCERY_MASTER_KEY` and `GROCERY_MASTER_KEYS_OLD`. [Pocket ID client setup](https://pocket-id.org/docs/setup/connect-an-app)
+
+Use a TLS reverse proxy on the configured origin that passes the canonical `Host` header and routes to the loopback port. Omit callback query strings from access logs. Invitations are a comma-separated list of verified email addresses for the personal profile. Existing owner and household members use their verified Grocery identity bindings.
+
+```bash
+docker compose -p grocery-account-pilot --env-file /path/to/pilot.env \
+  -f compose.sentinel.yaml -f compose.sentinel-account.yaml \
+  --profile personal-account config -q
+```
+
+```bash
+docker compose -p grocery-account-pilot --env-file /path/to/pilot.env \
+  -f compose.sentinel.yaml -f compose.sentinel-account.yaml \
+  --profile personal-account up -d --no-deps personal-account
+```
+
+The [local stand](../server/README.md#personal-account-stand) starts its own TLS listener and fixture issuer. Use it to verify the flow with synthetic users before configuring a hosted pilot.
+
 ### Sentinel backup and restore
 
 The backup container uses the [SQLite Online Backup API](https://sqlite.org/backup.html) against the running WAL database. Plaintext snapshot files are transient in the container's tmpfs. Each snapshot passes SQLite integrity and foreign-key checks and leaves the container as AES-256-GCM ciphertext plus a SHA-256 file. The destination stores both together. Retention applies to completed archive pairs. Use a dedicated remote directory and a single timer per directory.

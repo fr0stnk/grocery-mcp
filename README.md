@@ -72,6 +72,10 @@ Then open `http://localhost:8795/account`.
 
 For connectors that sign in with OAuth instead of a tunnel, set `GROCERY_PUBLIC_HTTP`, `GROCERY_PUBLIC_URL` and `GROCERY_OAUTH_ISSUER`, and put a reverse proxy with HTTPS in front of the listener. The issuer is an OpenID provider such as Pocket ID. The owner and the people listed in `GROCERY_OAUTH_USERS` can sign in, each with their own preferences, sharing the owner's store accounts. See [server/README.md](server/README.md#sign-in), and its [deployment checklist](server/README.md#deploying-sign-in) with the files in [`deploy/`](deploy/README.md). The `pocket-id` service in `compose.tunnel.yaml` runs Pocket ID under the `auth` profile.
 
+### Personal account pilot
+
+The optional personal `/account` on Sentinel lets invited people sign in with Pocket ID and edit their profile and address. Each invitation starts with zero store grants. The verified sign-in email is read-only. The existing owner account page on Pi continues to manage store logins. The local HTTPS stand uses a test issuer and separate databases. [Run the stand](server/README.md#personal-account-stand) · [Sentinel configuration](deploy/README.md#personal-account-pilot)
+
 ## Credentials
 
 Docker Compose reads `.env` from the repository root, and git ignores it. Wrap each value in single quotes. Compose then keeps characters such as `$`, `!`, `#` and spaces exactly as written. A value itself cannot contain a single quote.

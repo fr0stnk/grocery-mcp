@@ -1,0 +1,63 @@
+import { randomUUID } from 'node:crypto';
+import { StoreError } from '../normalize.js';
+import { transaction } from './database.js';
+import { linkIdentity, normalizeIdentityEmail, touchIdentity } from './identities.js';
+import { findLocalOwner } from './people.js';
+
+const refused = () => new StoreError('This account is unavailable.', 'FORBIDDEN');
+const validEmail = email => email && email.length <= 120 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
+
+export function parseAccountInvites(input = '') {
+  const invites = new Set();
+  for (const entry of input.split(',').map(normalizeIdentityEmail).filter(Boolean)) {
+    if (!validEmail(entry)) throw new Error('GROCERY_PERSONAL_ACCOUNT_INVITES must contain valid email addresses');
+    invites.add(entry);
+  }
+  return invites;
+}
+
+export function createBrowserIdentities(db, { issuer, ownerEmail, members, invites, now = Date.now }) {
+  const owner = findLocalOwner(db);
+  if (!owner || owner.disabled_at) throw new Error('The personal account requires an imported active owner');
+  const reservedOwner = normalizeIdentityEmail(ownerEmail) ?? normalizeIdentityEmail(owner.email);
+  const bySubject = db.prepare(`SELECT u.id, u.email, u.disabled_at, i.email AS verifiedEmail FROM identities i
+    JOIN users u ON u.id = i.user_id WHERE i.issuer = ? AND i.subject = ?`);
+  // The binding email is immutable here, so changing legacy contact details cannot free a used invitation.
+  const claimed = db.prepare(`SELECT 1 FROM identities WHERE lower(email) = ?
+    UNION ALL SELECT 1 FROM users WHERE lower(email) = ? LIMIT 1`);
+
+  function allowed(person) {
+    if (!person || person.disabled_at || !(person.id === owner.id || members.has(normalizeIdentityEmail(person.email)) ||
+        invites.has(normalizeIdentityEmail(person.verifiedEmail)))) throw refused();
+    return person;
+  }
+
+  function signIn(subject, verifiedEmail) {
+    return transaction(db, () => {
+      const at = new Date(now()).toISOString();
+      const existing = bySubject.get(issuer, subject);
+      let userId;
+      if (existing) userId = allowed(existing).id;
+      else {
+        const email = normalizeIdentityEmail(verifiedEmail);
+        if (!invites.has(email) || email === reservedOwner || members.has(email) || claimed.get(email, email)) throw refused();
+        userId = randomUUID();
+        db.prepare('INSERT INTO users (id, idp_sub, email, created_at) VALUES (?, ?, ?, ?)')
+          .run(userId, `oidc:${issuer}#${subject}`, email, at);
+        linkIdentity(db, { issuer, subject, userId, email, at });
+      }
+      touchIdentity(db, { issuer, subject, userId, at });
+      return { userId, subject };
+    });
+  }
+
+  return {
+    knows: subject => Boolean(bySubject.get(issuer, subject)),
+    signIn,
+    requireUser({ userId, subject }) {
+      const person = allowed(bySubject.get(issuer, subject));
+      if (person.id !== userId) throw refused();
+      return person;
+    },
+  };
+}

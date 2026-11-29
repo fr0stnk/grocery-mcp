@@ -49,8 +49,7 @@ function storeCard(a, csrf) {
   </article>`;
 }
 
-export function renderPage({ profile, address, accounts, csrf, flash, vaultReady, profileUnavailable = false }) {
-  const a = address ?? {};
+function accountPage(content) {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Grocery account</title>
 <style>
@@ -66,7 +65,7 @@ form{display:grid;gap:.75rem}.grid{display:grid;grid-template-columns:repeat(aut
 input,textarea{font:inherit;color:inherit;background:var(--bg);border:1px solid var(--line);border-radius:7px;padding:.5rem .6rem;width:100%}
 textarea{font-family:ui-monospace,Menlo,monospace;font-size:.8rem}
 input:focus,textarea:focus,button:focus,summary:focus{outline:2px solid var(--accent);outline-offset:2px}
-.actions{display:flex;justify-content:flex-end}button{font:inherit;font-weight:600;border:0;border-radius:7px;padding:.5rem 1rem;background:var(--accent);color:var(--surface);cursor:pointer}
+.actions{display:flex;justify-content:flex-end}button,.button{font:inherit;font-weight:600;border:0;border-radius:7px;padding:.5rem 1rem;background:var(--accent);color:var(--surface);cursor:pointer}.button{display:inline-block;text-decoration:none}
 .store{display:grid;gap:.6rem}.store header{display:flex;justify-content:space-between;align-items:center;gap:1rem}
 .meta-row{display:flex;flex-wrap:wrap;gap:.25rem 1rem}
 .pill{font-size:.78rem;font-weight:600;padding:.15rem .55rem;border-radius:999px}.good{background:var(--good-bg);color:var(--good)}.warn{background:var(--warn-bg);color:var(--warn)}.bad{background:var(--bad-bg);color:var(--bad)}.neutral{background:var(--neutral-bg);color:var(--muted)}
@@ -75,14 +74,28 @@ input:focus,textarea:focus,button:focus,summary:focus{outline:2px solid var(--ac
 code{font-family:ui-monospace,Menlo,monospace;font-size:.85em;background:var(--neutral-bg);padding:.05em .3em;border-radius:4px}
 .stores{display:grid;gap:.75rem}
 </style></head><body><main>
-<header><h1>Grocery account</h1><p class="lede">Your details, delivery address and store logins for Grocery MCP. Phone numbers, address details and store logins are encrypted.</p></header>
+${content}
+</main></body></html>`;
+}
+
+export function renderSignIn() {
+  return accountPage(`<header><h1>Grocery account</h1></header>
+<section><p>Sign in with the email on your invitation.</p><a class="button" href="/account/login">Sign in</a></section>`);
+}
+
+export function renderPage({ profile, address, accounts, csrf, flash, vaultReady, profileUnavailable = false, personal = null }) {
+  const a = address ?? {};
+  return accountPage(`<header><h1>Grocery account</h1><p class="lede">${personal
+    ? 'Manage your profile and delivery address.'
+    : 'Your details, delivery address and store logins for Grocery MCP. Phone numbers, address details and store logins are encrypted.'}</p>
+${personal ? form('logout', csrf, '', 'Sign out') : ''}</header>
 ${flash ? `<p class="flash ${flash.ok ? 'ok' : 'err'}" role="status">${esc(flash.message)}</p>` : ''}
 ${vaultReady ? '' : '<p class="flash err">The server has no master key (GROCERY_MASTER_KEY), so the phone, address and logins cannot be saved yet.</p>'}
-<section><h2>Store logins</h2><div class="stores">${accounts.map((acc) => storeCard(acc, csrf)).join('') || '<p class="meta">No stores are configured on this server.</p>'}</div></section>
+${personal ? '' : `<section><h2>Store logins</h2><div class="stores">${accounts.map((acc) => storeCard(acc, csrf)).join('') || '<p class="meta">No stores are configured on this server.</p>'}</div></section>`}
 ${profileUnavailable ? '<section><h2>Profile and delivery address</h2><p>These details are temporarily unavailable.</p></section>' : `<section><h2>Profile</h2>${form('profile', csrf, `<div class="grid">
   ${field('firstName', 'First name', profile.firstName, { required: true, autocomplete: 'given-name' })}
   ${field('lastName', 'Last name', profile.lastName, { required: true, autocomplete: 'family-name' })}
-  ${field('email', 'Email', profile.email, { type: 'email', required: true, autocomplete: 'email' })}
+  ${personal ? `<p class="field"><span>Sign-in email</span><strong>${esc(personal.signInEmail || 'Unavailable')}</strong></p>` : field('email', 'Email', profile.email, { type: 'email', required: true, autocomplete: 'email' })}
   ${field('phone', 'Phone', profile.phone, { type: 'tel', required: true, autocomplete: 'tel', dir: 'ltr' })}</div>`, 'Save profile')}</section>
 <section><h2>Delivery address</h2><p class="meta">Used to work out delivery fees and minimum orders. Street and city may be in Hebrew.</p>${form('address', csrf, `<div class="grid">
   ${field('city', 'City', a.city, { required: true, autocomplete: 'address-level2' })}
@@ -91,6 +104,5 @@ ${profileUnavailable ? '<section><h2>Profile and delivery address</h2><p>These d
   ${field('apartment', 'Apartment', a.apartment, { required: true })}
   ${field('floor', 'Floor', a.floor)}
   ${field('entrance', 'Entrance', a.entrance)}
-  ${field('notes', 'Notes for the courier', a.notes, { wide: true })}</div>`, 'Save address')}</section>`}
-</main></body></html>`;
+  ${field('notes', 'Notes for the courier', a.notes, { wide: true })}</div>`, 'Save address')}</section>`}`);
 }

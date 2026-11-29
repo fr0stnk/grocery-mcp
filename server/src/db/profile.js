@@ -26,30 +26,32 @@ export function normalizePhone(value) {
 const phoneContext = (userId) => `users:${userId}:phone`;
 const addressContext = (id) => `addresses:${id}:line`;
 
-export function createProfileStore(db, vault, userId) {
+export function createProfileStore(db, vault, userId, options) {
   return {
     read: () => ({ profile: getProfile(db, vault, userId), address: getAddress(db, vault, userId) }),
-    saveProfile: fields => saveProfile(db, vault, userId, fields),
+    saveProfile: fields => saveProfile(db, vault, userId, fields, options),
     saveAddress: fields => saveAddress(db, vault, userId, fields),
   };
 }
 
-/** The owner's profile. The phone is decrypted only for display on the account page. */
+/** The phone is decrypted only for display on an account page. */
 export function getProfile(db, vault, userId) {
   const u = db.prepare('SELECT id, email, phone_enc, first_name, last_name FROM users WHERE id = ?').get(userId);
   if (!u) throw new StoreError('no such person', 'NOT_FOUND');
   return { firstName: u.first_name, lastName: u.last_name, email: u.email, phone: u.phone_enc ? vault.open(u.phone_enc, phoneContext(userId)) : null };
 }
 
-export function saveProfile(db, vault, userId, input = {}) {
+export function saveProfile(db, vault, userId, input = {}, { keepEmail = false } = {}) {
   const firstName = clean(input.firstName, 'first_name');
   const lastName = clean(input.lastName, 'last_name');
-  const email = clean(input.email, 'email');
+  const email = keepEmail ? null : clean(input.email, 'email');
   const phone = normalizePhone(input.phone);
-  const missing = Object.entries({ 'first name': firstName, 'last name': lastName, email, phone }).filter(([, v]) => !v).map(([k]) => k);
+  const missing = Object.entries({ 'first name': firstName, 'last name': lastName, ...(keepEmail ? {} : { email }), phone })
+    .filter(([, v]) => !v).map(([k]) => k);
   if (missing.length) throw new StoreError(`${missing.join(', ')} ${missing.length === 1 ? 'is' : 'are'} required`, 'INVALID_ARGUMENT');
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new StoreError('the email address does not look right', 'INVALID_ARGUMENT');
-  db.prepare('UPDATE users SET first_name = ?, last_name = ?, email = ?, phone_enc = ? WHERE id = ?').run(firstName, lastName, email, vault.seal(phone, phoneContext(userId)), userId);
+  if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new StoreError('the email address does not look right', 'INVALID_ARGUMENT');
+  db.prepare('UPDATE users SET first_name = ?, last_name = ?, email = coalesce(?, email), phone_enc = ? WHERE id = ?')
+    .run(firstName, lastName, email, vault.seal(phone, phoneContext(userId)), userId);
   return getProfile(db, vault, userId);
 }
 
