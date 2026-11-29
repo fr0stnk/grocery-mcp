@@ -22,13 +22,17 @@ export function createBrowserIdentities(db, { issuer, ownerEmail, members, invit
   const reservedOwner = normalizeIdentityEmail(ownerEmail) ?? normalizeIdentityEmail(owner.email);
   const bySubject = db.prepare(`SELECT u.id, u.email, u.disabled_at, i.email AS verifiedEmail FROM identities i
     JOIN users u ON u.id = i.user_id WHERE i.issuer = ? AND i.subject = ?`);
+  const byEmail = db.prepare(`SELECT DISTINCT u.id, u.email, u.disabled_at, i.email AS verifiedEmail FROM identities i
+    JOIN users u ON u.id = i.user_id WHERE i.issuer = ? AND lower(i.email) = ?`);
   // The binding email is immutable here, so changing legacy contact details cannot free a used invitation.
   const claimed = db.prepare(`SELECT 1 FROM identities WHERE lower(email) = ?
     UNION ALL SELECT 1 FROM users WHERE lower(email) = ? LIMIT 1`);
 
+  const active = person => person && !person.disabled_at && (person.id === owner.id || members.has(normalizeIdentityEmail(person.email)) ||
+    invites.has(normalizeIdentityEmail(person.verifiedEmail)));
+
   function allowed(person) {
-    if (!person || person.disabled_at || !(person.id === owner.id || members.has(normalizeIdentityEmail(person.email)) ||
-        invites.has(normalizeIdentityEmail(person.verifiedEmail)))) throw refused();
+    if (!active(person)) throw refused();
     return person;
   }
 
@@ -54,6 +58,13 @@ export function createBrowserIdentities(db, { issuer, ownerEmail, members, invit
   return {
     knows: subject => Boolean(bySubject.get(issuer, subject)),
     signIn,
+    recipient(email) {
+      const address = normalizeIdentityEmail(email);
+      if (!validEmail(address)) throw new StoreError('Enter the recipient’s sign-in email.', 'INVALID_ARGUMENT');
+      const ids = new Set(byEmail.all(issuer, address).filter(active).map(person => person.id));
+      if (ids.size !== 1) throw new StoreError('The recipient needs an active Grocery profile for this email.', 'RECIPIENT_UNAVAILABLE');
+      return ids.values().next().value;
+    },
     requireUser({ userId, subject }) {
       const person = allowed(bySubject.get(issuer, subject));
       if (person.id !== userId) throw refused();

@@ -43,6 +43,7 @@ async function read() {
 const server = new Server({ name: 'shufersal-login-fixture', version: '1' }, { capabilities: { tools: {} } });
 server.setRequestHandler(ListToolsRequestSchema, () => ({ tools: [
   ...['status', 'view_cart'].map(name => ({ name, inputSchema: { type: 'object' }, annotations: { readOnlyHint: true } })),
+  ...['add_to_cart', 'remove_from_cart'].map(name => ({ name, inputSchema: { type: 'object' } })),
   { name: 'login', inputSchema: { type: 'object' } },
   ...(loginTool ? [{ name: 'login_with_password', inputSchema: { type: 'object' } }] : []),
 ] }));
@@ -52,6 +53,16 @@ server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
     // The test verifies that the candidate transport discards this synthetic stderr.
     process.stderr.write(password + '\n');
     return login(username, password);
+  }
+  if (params.name === 'add_to_cart' || params.name === 'remove_from_cart') {
+    const add = params.name === 'add_to_cart';
+    const { code, quantity } = add ? (params.arguments?.items?.[0] ?? {}) : (params.arguments ?? {});
+    const jar = readCookieJar(file);
+    if (!jar) return text('Fixture session unavailable', true);
+    const response = await fetch(origin + '/cart', { method: 'POST', headers: {
+      'x-fixture-cookie': jar.cookies[0].value, 'content-type': 'application/json',
+    }, body: JSON.stringify({ operation: add ? 'add' : 'remove', code, quantity }) });
+    return response.ok ? text({ cart: await response.json() }) : text('Fixture write refused', true);
   }
   const result = await read();
   if (params.name === 'status') return text({ signedIn: Boolean(result), ...(candidate && result && { diagnostic: result.token }) });

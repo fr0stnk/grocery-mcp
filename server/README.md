@@ -457,6 +457,22 @@ npm run test:shufersal-login
 
 The stand uses the same test issuer, TLS directories and separate role mounts as the store routing test. The two Shufersal fixtures have distinct carts. A local retailer stub controls login replies and verification reads. It captures only synthetic snapshots and counters. The test exercises connection and replacement, expired permits, interrupted attempts, disconnect recovery, account isolation and detection of synthetic credentials in responses and logs.
 
+### Sharing store accounts
+
+With `GROCERY_STORE_ACCOUNT_ROUTING=1`, **Store accounts** in the personal account page lists the caller’s available accounts and their saved choices. **Manage access** appears for the owner of each account. Enter a recipient’s verified Grocery sign-in email and choose `shopper` or `viewer`. The recipient needs an active Grocery profile. Each grant refers to one `store_account_id`. Only the store account owner can grant, change or revoke access, reconnect the login, or disconnect it.
+
+A shopper can change the shared cart and a viewer can read it. Each person can choose the shared account from the web page or with `select_store_account` under their existing MCP permissions. The choice is saved on Sentinel. Pi serves the account’s existing cart. Granting access keeps the recipient’s previous choice until the recipient selects a different account.
+
+Set the same role again to keep it, or select another role to change it. Revocation takes effect on the next MCP request, including an open session. If the revoked account is still selected, the user must choose another available account before using that store. An operation pinned to the old ID receives `FORBIDDEN`. The browser also refuses an old selection form for that ID. The existing family route uses its current store grants and preserves its implicit selection. See the [deployment settings](../deploy/README.md#shared-store-accounts).
+
+Run the shared-account fixture from `server/` with Node.js 22 and OpenSSL.
+
+```bash
+npm run test:store-sharing
+```
+
+It connects three Shufersal accounts through test HTTPS OIDC and local mTLS. The owner grants access using the web forms. The test covers a shared cart change, denial of viewer writes, revocation during an existing session, selection after revocation and complete cart restoration.
+
 ## Configuration
 
 The adapters read their own variables, listed in the root `.env.example`. The server passes its full environment through to them. The server itself reads:

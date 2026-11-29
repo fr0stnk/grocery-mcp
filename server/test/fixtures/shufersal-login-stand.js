@@ -24,8 +24,8 @@ const password = id => `synthetic-stage3-password-${id}`;
 export const wrong = id => password(id) + '-declined';
 
 export async function shufersalRetailer() {
-  const accounts = Object.fromEntries(['A', 'B', 'legacy'].map((id, i) => [id, {
-    cart: { ['P_' + (100 + i)]: i + 2 }, logins: 0, reads: 0, candidateReads: 0, mode: 'ok',
+  const accounts = Object.fromEntries(['A', 'B', 'legacy', 'C'].map((id, i) => [id, {
+    cart: { ['P_' + (100 + i)]: i + 2 }, logins: 0, reads: 0, writes: 0, candidateReads: 0, mode: 'ok',
   }]));
   const cookies = new Map();
   let sequence = 0;
@@ -35,8 +35,8 @@ export async function shufersalRetailer() {
     return { cookies: [{ name: 'fixture-sid', value, domain: host, path: '/', expires: Math.floor(Date.now() / 1000) + seconds, secure: false }] };
   };
   const snapshots = id => {
-    const { cart, logins, reads, candidateReads } = accounts[id];
-    return { cart: { ...cart }, logins, reads, candidateReads };
+    const { cart, logins, reads, writes, candidateReads } = accounts[id];
+    return { cart: { ...cart }, logins, reads, writes, candidateReads };
   };
   const server = http.createServer(async (req, res) => {
     const json = (status, content, headers) => res.writeHead(status, { 'content-type': 'application/json', ...headers }).end(JSON.stringify(content));
@@ -76,6 +76,20 @@ export async function shufersalRetailer() {
       }
       return found.mode === 'bad_read' ? json(403, {}) : json(200, account.cart);
     }
+    if (req.url === '/cart' && req.method === 'POST') {
+      const found = cookies.get(req.headers['x-fixture-cookie']);
+      if (!found || found.mode !== 'ok') return json(403, {});
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const { operation, code, quantity } = JSON.parse(Buffer.concat(chunks));
+      if (!/^P_\d+$/.test(code) || !['add', 'remove'].includes(operation) ||
+        (operation === 'add' && (!Number.isInteger(quantity) || quantity <= 0))) return json(400, {});
+      const account = accounts[found.id];
+      if (operation === 'add') account.cart[code] = (account.cart[code] ?? 0) + quantity;
+      else delete account.cart[code];
+      account.writes++;
+      return json(200, account.cart);
+    }
     return json(404, {});
   });
   await new Promise(resolve => server.listen(0, host, resolve));
@@ -98,10 +112,17 @@ export async function shufersalStage({ env, origin, pi, piFile, folder }) {
     SHUFERSAL_USERNAME: fixture.username('legacy'), SHUFERSAL_PASSWORD: fixture.password('legacy') };
   let runtime;
   let offline = false;
+  let nextRegistry;
   const peerTraffic = [];
   const requestPi = async request => {
     if (offline) throw routeError('ACCOUNT_UNAVAILABLE');
     peerTraffic.push(JSON.stringify(request));
+    if (nextRegistry && request.op === 'account_bindings') {
+      const gate = nextRegistry;
+      nextRegistry = null;
+      gate.started.resolve();
+      await gate.released.promise;
+    }
     const response = await runtime.send(request);
     peerTraffic.push(JSON.stringify(response));
     return response;
@@ -138,6 +159,7 @@ export async function shufersalStage({ env, origin, pi, piFile, folder }) {
     credentialPort: () => runtime.credentials.address().port,
     paths: id => runtime.bindings.paths(id),
     offline(value) { offline = value; },
+    pauseNextRegistry(gate) { nextRegistry = gate; },
     async restart() { await runtime.close(); runtime = await start(); },
     async close() {
       await runtime.close();

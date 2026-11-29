@@ -6,6 +6,7 @@ import { hasCentralWriteGuard } from '../db/central-write-guard.js';
 import { databaseFile, openDatabase, transaction } from '../db/database.js';
 import { parseMembers } from '../db/identities.js';
 import { createProfileStore } from '../db/profile.js';
+import { createStoreAccessManager } from '../db/store-access.js';
 import { createVault } from '../db/vault.js';
 import { createPeerClient, readPeerConfig } from '../peer.js';
 import { createSentinelShufersal } from '../sentinel-shufersal.js';
@@ -19,12 +20,18 @@ import { SHUFERSAL_CREDENTIALS } from './pi-shufersal-login.js';
 const LOGIN_COOKIE = '__Host-grocery_login';
 const LOGIN_AGE = 600;
 const SESSION_AGE = 28_800;
+const STORE_ACTIONS = {
+  'select-store-account': ['store_account_id'],
+  'grant-store-access': ['store_account_id', 'recipient_email', 'role'],
+  'revoke-store-access': ['store_account_id', 'recipient_user_id'],
+};
 const FIELDS = {
   profile: ['firstName', 'lastName', 'phone'],
   address: ['city', 'street', 'houseNumber', 'apartment', 'floor', 'entrance', 'notes'],
   logout: [],
   'connect-shufersal': ['store_account_id'],
   'disconnect-shufersal': ['store_account_id'],
+  ...STORE_ACTIONS,
 };
 const SHUFERSAL_ACTIONS = new Set(['connect-shufersal', 'disconnect-shufersal']);
 
@@ -64,14 +71,14 @@ function records(age, now) {
   };
 }
 
-function personalAccountHandler({ origin, db, vault, oidc, identities, shufersal, now }) {
+function personalAccountHandler({ origin, db, vault, oidc, identities, shufersal, storeAccess, now }) {
   const logins = records(LOGIN_AGE, now);
   const sessions = records(SESSION_AGE, now);
 
   async function view(person, session, flash, status) {
     const profile = createProfileStore(db, vault, person.id, { keepEmail: true });
     const connection = shufersal ? status ?? await shufersal.status(person.id).catch(() => ({ outcome: 'unavailable', connected: false })) : null;
-    return renderPage({ ...profile.read(), personal: { signInEmail: person.verifiedEmail, shufersal: connection }, vaultReady: true,
+    return renderPage({ ...profile.read(), personal: { signInEmail: person.verifiedEmail, shufersal: connection, storeAccess: storeAccess?.view(person.id) }, vaultReady: true,
       csrf: action => csrfToken(session, action), flash });
   }
 
@@ -133,12 +140,14 @@ function personalAccountHandler({ origin, db, vault, oidc, identities, shufersal
       const action = url.pathname.startsWith('/account/') ? url.pathname.slice('/account/'.length) : null;
       if (req.method !== 'POST' || !Object.hasOwn(FIELDS, action)) return send(404, 'Not found.');
       if (SHUFERSAL_ACTIONS.has(action) && !shufersal) return send(404, 'Not found.');
+      const storeAction = Object.hasOwn(STORE_ACTIONS, action);
+      if (storeAction && !storeAccess) return send(404, 'Not found.');
       if (!user) return send(401, 'Sign in again to continue.');
       if (req.headers.origin !== origin.origin) return send(403, 'Cross-site form refused.');
       if (req.headers['content-type']?.split(';', 1)[0] !== 'application/x-www-form-urlencoded') {
         return send(415, 'Use a form to submit this request.');
       }
-      const { csrf, ...fields } = await readForm(req, { rejectDuplicates: SHUFERSAL_ACTIONS.has(action) });
+      const { csrf, ...fields } = await readForm(req, { rejectDuplicates: storeAction || SHUFERSAL_ACTIONS.has(action) });
       if (sessions.get(session) !== user || !equal(csrfToken(session, action), csrf)) {
         return send(403, 'This form has expired. Reload the page and try again.');
       }
@@ -147,6 +156,26 @@ function personalAccountHandler({ origin, db, vault, oidc, identities, shufersal
         shufersal?.revokeBrowser(session);
         sessions.delete(session);
         return redirect('/account', clearCookie(SESSION_COOKIE));
+      }
+      if (storeAction) {
+        const person = identities.requireUser(user);
+        const { store_account_id: id, recipient_email: email, recipient_user_id: recipient, role } = fields;
+        try {
+          if (action === 'select-store-account') storeAccess.choose(person.id, id);
+          else if (action === 'grant-store-access') storeAccess.grant(person.id, id, email, role);
+          else storeAccess.revoke(person.id, id, recipient);
+          const message = { 'select-store-account': 'Store account selected for MCP.', 'grant-store-access': 'Store access saved.',
+            'revoke-store-access': 'Store access revoked.' }[action];
+          return page(200, await view(person, session, { ok: true, message }));
+        } catch (error) {
+          if (error.code === 'FORBIDDEN') return send(403, 'You do not have permission for this store account.');
+          if (error.code === 'RECIPIENT_UNAVAILABLE') return page(409, await view(person, session, { ok: false, message: error.message }));
+          if (error.code === 'ACCOUNT_RECONNECT_REQUIRED') {
+            return page(409, await view(person, session, { ok: false, message: 'Reconnect this store account before sharing it.' }));
+          }
+          if (error.code === 'INVALID_ARGUMENT') return send(400, 'Check the account, recipient and role.');
+          throw error;
+        }
       }
       if (SHUFERSAL_ACTIONS.has(action)) {
         const person = identities.requireUser(user);
@@ -205,6 +234,7 @@ export async function startPersonalAccount(env = process.env, { now = Date.now, 
     if (hasCentralWriteGuard(db)) throw new Error('The personal account requires writable central data on Sentinel');
     const oidc = await createBrowserOidc({ issuer, origin, clientId, secret, fetcher });
     const identities = createBrowserIdentities(db, { issuer: oidc.issuer, ownerEmail: env.GROCERY_OWNER_EMAIL, invites, members, now });
+    const storeAccess = env.GROCERY_STORE_ACCOUNT_ROUTING === '1' ? createStoreAccessManager(db, { issuer: oidc.issuer, recipient: identities.recipient, now }) : null;
     let shufersal;
     if (personalShufersalEnabled(env)) {
       const peer = requestPi ? null : readPeerConfig(env, 'sentinel');
@@ -212,7 +242,7 @@ export async function startPersonalAccount(env = process.env, { now = Date.now, 
       shufersal = createSentinelShufersal({ db, now, requestPi: requestPi ?? createPeerClient({ ...peer, timeoutMs: 8000 }) });
       shufersal.revokeAll();
     }
-    const server = http.createServer(personalAccountHandler({ origin, db, vault, oidc, identities, shufersal, now }));
+    const server = http.createServer(personalAccountHandler({ origin, db, vault, oidc, identities, shufersal, storeAccess, now }));
     await new Promise((resolve, reject) => {
       server.once('error', reject);
       server.listen(port, '127.0.0.1', resolve);

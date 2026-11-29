@@ -62,9 +62,9 @@ section,.store{background:var(--surface);border:1px solid var(--line);border-rad
 .lede,.meta,.hint{color:var(--muted)}.meta{font-size:.85rem}.lede{margin:.25rem 0 0}
 form{display:grid;gap:.75rem}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:.75rem}
 .field{display:grid;gap:.25rem}.field.wide{grid-column:1/-1}.field span{font-size:.85rem;color:var(--muted)}.field em{font-style:normal;opacity:.75}
-input,textarea{font:inherit;color:inherit;background:var(--bg);border:1px solid var(--line);border-radius:7px;padding:.5rem .6rem;width:100%}
+input,select,textarea{font:inherit;color:inherit;background:var(--bg);border:1px solid var(--line);border-radius:7px;padding:.5rem .6rem;width:100%}
 textarea{font-family:ui-monospace,Menlo,monospace;font-size:.8rem}
-input:focus,textarea:focus,button:focus,summary:focus{outline:2px solid var(--accent);outline-offset:2px}
+input:focus,select:focus,textarea:focus,button:focus,summary:focus{outline:2px solid var(--accent);outline-offset:2px}
 .actions{display:flex;justify-content:flex-end}button,.button{font:inherit;font-weight:600;border:0;border-radius:7px;padding:.5rem 1rem;background:var(--accent);color:var(--surface);cursor:pointer}.button{display:inline-block;text-decoration:none}
 .store{display:grid;gap:.6rem}.store header{display:flex;justify-content:space-between;align-items:center;gap:1rem}
 .meta-row{display:flex;flex-wrap:wrap;gap:.25rem 1rem}
@@ -116,6 +116,29 @@ ${field('password', 'Shufersal password', '', { type: 'password', required: true
 <div class="actions"><button type="submit">Verify login</button></div></form><p><a href="/account">Back to account</a></p></section>`);
 }
 
+function personalStoreCard(account, csrf) {
+  const { id, store, label, role, selected, managesAccess, canShare, members } = account;
+  const hidden = `<input type="hidden" name="store_account_id" value="${esc(id)}">`;
+  const grant = canShare ? form('grant-store-access', csrf, `${hidden}<div class="grid">
+<label class="field"><span>Recipient’s Grocery sign-in email</span><input type="email" name="recipient_email" maxlength="120" required></label>
+<label class="field"><span>Role</span><select name="role" required><option value="viewer">Viewer · read</option><option value="shopper">Shopper · read and change cart</option></select></label></div>`, 'Save access') :
+    '<p class="hint">Connect this store account before sharing it.</p>';
+  const access = managesAccess ? `<details><summary>Manage access</summary><div class="stores">
+${members.map(member => `<div><p>${esc(member.email || 'Grocery profile')} · ${esc(member.role)}</p>
+${form('revoke-store-access', csrf, `${hidden}<input type="hidden" name="recipient_user_id" value="${esc(member.userId)}">`, 'Revoke access')}</div>`).join('')}
+${grant}</div></details>` : '';
+  return `<article class="store"><header><h3>${esc(STORE_NAMES[store])}</h3><span class="pill neutral">${esc(role)}</span></header>
+${label ? `<p class="meta">${esc(label)}</p>` : ''}<code>${esc(id)}</code>
+${selected ? '<p class="meta">Selected for MCP</p>' : form('select-store-account', csrf, hidden, 'Select for MCP')}${access}</article>`;
+}
+
+function personalStores({ accounts, revoked }, csrf) {
+  if (!accounts.length && !revoked.length) return '';
+  return `<section><h2>Store accounts</h2><div class="stores">
+${revoked.map(store => `<p class="hint" role="status">Access to the selected ${esc(STORE_NAMES[store])} account ended. Select an available account to continue.</p>`).join('')}
+${accounts.map(account => personalStoreCard(account, csrf)).join('')}</div></section>`;
+}
+
 export function renderPage({ profile, address, accounts, csrf, flash, vaultReady, profileUnavailable = false, personal = null }) {
   const a = address ?? {};
   return accountPage(`<header><h1>Grocery account</h1><p class="lede">${personal
@@ -124,7 +147,8 @@ export function renderPage({ profile, address, accounts, csrf, flash, vaultReady
 ${personal ? form('logout', csrf, '', 'Sign out') : ''}</header>
 ${flash ? `<p class="flash ${flash.ok ? 'ok' : 'err'}" role="status">${esc(flash.message)}</p>` : ''}
 ${vaultReady ? '' : '<p class="flash err">The server has no master key (GROCERY_MASTER_KEY), so the phone, address and logins cannot be saved yet.</p>'}
-${personal ? (personal.shufersal ? personalShufersal(personal.shufersal, csrf) : '') : `<section><h2>Store logins</h2><div class="stores">${accounts.map((acc) => storeCard(acc, csrf)).join('') || '<p class="meta">No stores are configured on this server.</p>'}</div></section>`}
+${personal ? `${personal.shufersal ? personalShufersal(personal.shufersal, csrf) : ''}${personal.storeAccess ? personalStores(personal.storeAccess, csrf) : ''}` :
+    `<section><h2>Store logins</h2><div class="stores">${accounts.map((acc) => storeCard(acc, csrf)).join('') || '<p class="meta">No stores are configured on this server.</p>'}</div></section>`}
 ${profileUnavailable ? '<section><h2>Profile and delivery address</h2><p>These details are temporarily unavailable.</p></section>' : `<section><h2>Profile</h2>${form('profile', csrf, `<div class="grid">
   ${field('firstName', 'First name', profile.firstName, { required: true, autocomplete: 'given-name' })}
   ${field('lastName', 'Last name', profile.lastName, { required: true, autocomplete: 'family-name' })}

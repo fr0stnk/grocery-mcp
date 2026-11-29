@@ -15,6 +15,8 @@ export function routedRead(store, name) {
   return STORE_DEFS[store]?.annotations?.[name]?.readOnlyHint === true;
 }
 
+export const routedOwnerOnly = name => name === 'shufersal_login' || name === 'shufersal_login_with_password';
+
 export function checkExpectedAccount(binding, expected, required) {
   if (expected === undefined) {
     if (required) throw routeError('ACCOUNT_ID_REQUIRED', binding.id);

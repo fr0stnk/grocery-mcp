@@ -26,6 +26,8 @@ The store account routing stand uses the same test issuer and starts both privat
 
 Run `npm run test:shufersal-login` from `server/` for the personal Shufersal pilot. It uses a test HTTPS origin at the Pi edge, a test OIDC issuer, private mTLS and isolated SQLite files. Its diagnostic reports synthetic cart snapshots and counters, login outcomes and secret-marker counts. [Run the stand](../server/README.md#personal-shufersal-stand)
 
+Run `npm run test:store-sharing` from `server/` for shared-store acceptance. The fixture opens the MCP sessions before issuing grants from the personal account page. It checks role changes, one shared cart, a queued request during revocation and restoration of three synthetic carts. [Sharing and verification](../server/README.md#sharing-store-accounts)
+
 ## `set_rami_levy_tokens.py`
 
 On a server with the account page (`GROCERY_ACCOUNT_HTTP`), paste the same **Copy as cURL** there instead. The login is then kept encrypted in the database and takes priority over `.env`.

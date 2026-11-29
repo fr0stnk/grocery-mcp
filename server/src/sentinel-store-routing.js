@@ -3,14 +3,14 @@ import { createGroceryToolHandlers, serverInfo } from './app.js';
 import { BASKET_TOOL } from './basket.js';
 import { RAMI_CART_WRITES } from './cart-args.js';
 import { STORE_DEFS } from './config.js';
-import { transaction } from './db/database.js';
 import { recordAudit, storeAccountsFor } from './db/people.js';
 import { DbPreferenceStore } from './db/preferences.js';
+import { createStoreSelections } from './db/store-access.js';
 import { PRICE_HISTORY_TOOL } from './history.js';
 import { ADD_BASKET_TOOL } from './order.js';
 import { cartJson } from './rami-cart.js';
 import { SEARCH_TOOL } from './search.js';
-import { bindingOf, checkBinding, checkExpectedAccount, requireRoutingVersion, routeError, routedRead,
+import { bindingOf, checkBinding, checkExpectedAccount, requireRoutingVersion, routeError, routedOwnerOnly, routedRead,
   STORE_ROUTING_VERSION, validAccountId, validStoreId } from './store-routing-contract.js';
 
 const readOnly = p => p.role === 'viewer' || p.readOnly === true;
@@ -49,9 +49,7 @@ function basketWriteTool(accounts) {
 }
 
 export function createSentinelStoreRouter({ db, history, requestPi }) {
-  const selections = db.prepare('SELECT store, store_account_id AS id FROM store_account_selections WHERE user_id = ? ORDER BY store');
-  const setSelection = db.prepare(`INSERT INTO store_account_selections (user_id, store, store_account_id)
-    VALUES (?, ?, ?) ON CONFLICT (user_id, store) DO UPDATE SET store_account_id = excluded.store_account_id`);
+  const selections = createStoreSelections(db);
   const active = db.prepare('SELECT 1 FROM users WHERE id = ? AND disabled_at IS NULL');
 
   function rights(principal) {
@@ -63,7 +61,7 @@ export function createSentinelStoreRouter({ db, history, requestPi }) {
     const grants = rights(principal);
     const projected = grants.find(a => a.id === expected && a.store === store);
     if (expected !== undefined && !projected) throw routeError(validAccountId(expected) ? 'FORBIDDEN' : 'INVALID_ARGUMENT', expected);
-    const selected = selections.all(principal.userId).find(a => a.store === store);
+    const selected = selections.list(principal.userId).find(a => a.store === store);
     const previous = legacy.find(a => a.store === store);
     const account = grants.find(a => a.id === (selected ?? previous)?.id && a.store === store);
     if (!account) {
@@ -73,7 +71,8 @@ export function createSentinelStoreRouter({ db, history, requestPi }) {
     const binding = bindingOf(account);
     if (!selected && binding.revision !== previous.revision) throw routeError('ACCOUNT_BINDING_MISMATCH', account.id);
     if ((!selected || account.personalShufersal) && account.status === 'disconnected') throw routeError('ACCOUNT_RECONNECT_REQUIRED', account.id);
-    return { ...binding, explicit: Boolean(selected), write: !readOnly(principal) && account.role !== 'viewer' };
+    return { ...binding, explicit: Boolean(selected), write: !readOnly(principal) && account.role !== 'viewer',
+      manage: !readOnly(principal) && account.role === 'owner' && binding.ownerId === principal.userId };
   }
 
   async function send(op, fields, id, unavailable = 'ACCOUNT_UNAVAILABLE') {
@@ -122,10 +121,7 @@ export function createSentinelStoreRouter({ db, history, requestPi }) {
     const { store, store_account_id: id } = args;
     if (!validStoreId(store) || !validAccountId(id)) throw routeError('INVALID_ARGUMENT', id);
     if (readOnly(principal)) throw routeError('FORBIDDEN', id);
-    transaction(db, () => {
-      if (!rights(principal).some(a => a.id === id && a.store === store)) throw routeError('FORBIDDEN', id);
-      setSelection.run(principal.userId, store, id);
-    });
+    selections.choose(principal.userId, id, store);
     const account = current(principal, store);
     await legacyBindings(id);
     const ready = await send('bind_account', { binding: verifyCurrent(principal, account, []) }, id);
@@ -140,6 +136,7 @@ export function createSentinelStoreRouter({ db, history, requestPi }) {
 
   async function forward(principal, account, legacy, params, expected, write) {
     const fresh = verifyCurrent(principal, account, legacy, write);
+    if (routedOwnerOnly(params.name) && !fresh.manage) throw routeError('FORBIDDEN', fresh.id);
     const started = Date.now();
     let outcome = 'unconfirmed';
     try {
@@ -161,6 +158,7 @@ export function createSentinelStoreRouter({ db, history, requestPi }) {
     const { store_account_id: expected, ...args } = params.arguments;
     const write = !routedRead(store, params.name);
     const check = account => {
+      if (routedOwnerOnly(params.name) && !account.manage) throw routeError('FORBIDDEN', account.id);
       checkExpectedAccount(account, expected, write && account.explicit);
       if (write && !account.write) throw routeError('FORBIDDEN', account.id);
     };
@@ -205,7 +203,7 @@ export function createSentinelStoreRouter({ db, history, requestPi }) {
     const name = params?.name;
     const args = params?.arguments;
     if (name === LIST) {
-      const selected = selections.all(principal.userId);
+      const selected = selections.list(principal.userId);
       return result({ accounts: rights(principal).map(({ id, store, label, role }) => ({ storeAccountId: id, store, label, role,
         selected: selected.some(a => a.id === id && a.store === store) })),
       selections: selected.map(({ id, store }) => ({ store, storeAccountId: id })) });
@@ -271,7 +269,7 @@ export function createSentinelStoreRouter({ db, history, requestPi }) {
       return { tools: [...listed.tools.filter(t => localNames.includes(t.name) || (ready.length && catalogNames.includes(t.name)) ||
           (t.name === ACCOUNT_TOOL.name && ready.some(entry => !entry.error))),
         listAccountsTool, ...(readOnly(principal) ? [] : [selectAccountTool]),
-        ...ready.flatMap(({ account, tools }) => tools.filter(t => t.name !== ADD_BASKET_TOOL.name &&
+        ...ready.flatMap(({ account, tools }) => tools.filter(t => t.name !== ADD_BASKET_TOOL.name && (!routedOwnerOnly(t.name) || account.manage) &&
           (account.write || t.annotations?.readOnlyHint === true)).map(t => scopedTool(t, { explicit: account.explicit, write: !routedRead(account.store, t.name) }))),
         ...(writes.length ? [basketWriteTool(writes)] : []),
       ] };

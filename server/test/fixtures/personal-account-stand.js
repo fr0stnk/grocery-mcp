@@ -22,6 +22,7 @@ import { SHUFERSAL_CREDENTIALS } from '../../src/web/pi-shufersal-login.js';
 export const personas = {
   first: ['first-subject', 'one@example.test'],
   second: ['second-subject', 'two@example.test'],
+  third: ['third-subject', 'three@example.test'],
   owner: ['owner-subject', 'owner@example.test'],
   member: ['member-subject', 'member@example.test'],
   unknown: ['unknown-subject', 'unknown@example.test'],

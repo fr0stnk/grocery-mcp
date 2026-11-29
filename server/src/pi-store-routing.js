@@ -4,7 +4,7 @@ import { MAX_QUERY } from './catalog-rpc.js';
 import { ROLES } from './db/identities.js';
 import { ADD_BASKET_TOOL } from './order.js';
 import { searchStore } from './search.js';
-import { checkBinding, checkExpectedAccount, isRecord, requireRoutingVersion, routeError, routedRead, routingErrors,
+import { checkBinding, checkExpectedAccount, isRecord, requireRoutingVersion, routeError, routedOwnerOnly, routedRead, routingErrors,
   STORE_ROUTING_VERSION, validAccountId } from './store-routing-contract.js';
 
 const invalid = () => routeError('INVALID_ARGUMENT');
@@ -31,21 +31,22 @@ async function ready(store, id) {
   }
 }
 
-function exposed(store, binding) {
-  const tools = [...forwardedTools([store], { readOnly: !binding.write }).values()].map(route => route.listed);
+function exposed(store, binding, userId) {
+  const tools = [...forwardedTools([store], { readOnly: !binding.write }).values()].map(route => route.listed)
+    .filter(tool => !routedOwnerOnly(tool.name) || binding.ownerId === userId);
   if (binding.write) tools.push(ADD_BASKET_TOOL);
   return tools;
 }
 
 export function createPiStoreRouter({ bindings, readOnly = false, cartExecutor, history }) {
-  async function describe(binding) {
+  async function describe(binding, userId) {
     try {
       return await bindings.use(binding, async ({ store, legacy }) => {
         try { await ready(store, binding.id); } catch (error) {
           if (legacy) return { binding, error: error.code, catalog: true };
           throw error;
         }
-        return { binding, tools: exposed(store, binding) };
+        return { binding, tools: exposed(store, binding, userId) };
       });
     } catch (error) {
       return { binding, error: Object.hasOwn(routingErrors, error.code) ? error.code : 'ACCOUNT_UNAVAILABLE' };
@@ -58,7 +59,8 @@ export function createPiStoreRouter({ bindings, readOnly = false, cartExecutor, 
     if (request.op === 'account_bindings') return { routingVersion: STORE_ROUTING_VERSION, legacy: bindings.legacy };
     if (request.op === 'bind_account') return { routingVersion: STORE_ROUTING_VERSION, ...await bindings.bind(request.binding) };
     const scope = authorizedScope(request, readOnly);
-    if (request.op === 'list') return { routingVersion: STORE_ROUTING_VERSION, accounts: await Promise.all(scope.map(describe)) };
+    const { userId } = request.principal;
+    if (request.op === 'list') return { routingVersion: STORE_ROUTING_VERSION, accounts: await Promise.all(scope.map(binding => describe(binding, userId))) };
     if (!validAccountId(request.accountId)) throw invalid();
     const binding = scope.find(a => a.id === request.accountId);
     if (!binding || (request.store !== undefined && request.store !== binding.store)) throw routeError('FORBIDDEN', request.accountId);
@@ -76,16 +78,16 @@ export function createPiStoreRouter({ bindings, readOnly = false, cartExecutor, 
     if (params.name === ADD_BASKET_TOOL.name && args.store !== binding.store) throw routeError('FORBIDDEN', binding.id);
     const status = params.name === ACCOUNT_TOOL.name;
     const writes = !status && !routedRead(binding.store, params.name);
-    if (writes && !binding.write) throw routeError('FORBIDDEN', binding.id);
+    if ((writes && !binding.write) || (routedOwnerOnly(params.name) && binding.ownerId !== userId)) throw routeError('FORBIDDEN', binding.id);
     checkExpectedAccount(binding, request.expectedAccountId, writes && binding.explicit);
 
     return bindings.use(binding, async ({ store, cartJournal, delivery, monitor }) => {
       await ready(store, binding.id);
-      const tool = exposed(store, binding).find(entry => entry.name === params.name);
+      const tool = exposed(store, binding, userId).find(entry => entry.name === params.name);
       if (!status && (!tool || (tool.annotations?.readOnlyHint !== true && !binding.write))) throw routeError('FORBIDDEN', binding.id);
       if (tool && tool.annotations?.readOnlyHint !== true) checkExpectedAccount(binding, request.expectedAccountId, binding.explicit);
       const handlers = createGroceryToolHandlers([store], {
-        readOnly: !binding.write, userId: request.principal.userId, cartJournal, cartExecutor, delivery, monitor, history,
+        readOnly: !binding.write, userId, cartJournal, cartExecutor, delivery, monitor, history,
       });
       return handlers.call({ ...params, arguments: args });
     });

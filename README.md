@@ -80,6 +80,8 @@ The optional [store account routing mode](deploy/README.md#store-account-routing
 
 The optional personal Shufersal pilot adds connect, sign-in again and disconnect to the personal account page. The browser sends credentials to Pi, which checks the new session with a store read before activating it. Sentinel tracks the account and connection status. [Pilot setup](deploy/README.md#personal-shufersal-pilot) · [Two-account stand](server/README.md#personal-shufersal-stand)
 
+With store account routing enabled, a store account owner can grant `shopper` or `viewer` access to another active Grocery profile from the personal account page. Both roles see the same cart after choosing the shared account. Shopper can change it. Revocation applies on the next MCP request, including requests in open sessions. [Shared accounts and testing](server/README.md#sharing-store-accounts)
+
 ## Credentials
 
 Docker Compose reads `.env` from the repository root, and git ignores it. Wrap each value in single quotes. Compose then keeps characters such as `$`, `!`, `#` and spaces exactly as written. A value itself cannot contain a single quote.
