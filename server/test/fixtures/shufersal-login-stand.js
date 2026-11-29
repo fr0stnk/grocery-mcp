@@ -39,7 +39,7 @@ export async function shufersalRetailer() {
     return { cart: { ...cart }, logins, reads, candidateReads };
   };
   const server = http.createServer(async (req, res) => {
-    const json = (status, content) => res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(content));
+    const json = (status, content, headers) => res.writeHead(status, { 'content-type': 'application/json', ...headers }).end(JSON.stringify(content));
     if (req.url === '/login') {
       const chunks = [];
       for await (const chunk of req) chunks.push(chunk);
@@ -60,6 +60,16 @@ export async function shufersalRetailer() {
       const account = accounts[found.id];
       account.reads++;
       if (req.headers['x-fixture-candidate'] === 'yes') account.candidateReads++;
+      else if (account.rotation) {
+        const { hold } = account.rotation;
+        account.rotation = null;
+        if (hold) {
+          hold.started.resolve();
+          await hold.released.promise;
+        }
+        cookies.delete(req.headers['x-fixture-cookie']);
+        return json(200, account.cart, { 'x-fixture-rotation': JSON.stringify(makeJar(found.id)) });
+      }
       if (found.hold) {
         found.hold.started.resolve();
         await found.hold.released.promise;
@@ -71,6 +81,7 @@ export async function shufersalRetailer() {
   await new Promise(resolve => server.listen(0, host, resolve));
   return { origin: `http://${host}:${server.address().port}`, makeJar, snapshots, username, password,
     setup: (id, mode, hold = null) => Object.assign(accounts[id], { mode, hold }),
+    rotate: (id, hold = null) => { accounts[id].rotation = { hold }; },
     close: () => close(server), markers: ['synthetic-stage3-username-', 'synthetic-stage3-password-', 'synthetic-stage3-cookie-'] };
 }
 

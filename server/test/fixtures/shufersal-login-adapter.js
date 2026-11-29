@@ -35,6 +35,8 @@ async function read() {
   if (!jar) return null;
   const token = jar.cookies[0].value;
   const response = await fetch(origin + '/read', { headers: { 'x-fixture-cookie': token, 'x-fixture-candidate': candidate ? 'yes' : 'no' } });
+  const updated = response.headers.get('x-fixture-rotation');
+  if (updated) writeCookieJar(file, JSON.parse(updated));
   return response.ok ? { cart: await response.json(), token } : null;
 }
 

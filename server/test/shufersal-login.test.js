@@ -204,13 +204,18 @@ test('personal Shufersal login isolates two browser accounts and fences replacem
   assert.deepEqual(state(aId).saved, replacement);
   assert.equal(logs.some(line => fixture.markers.some(marker => line.includes(marker))), false);
 
+  fixture.rotate('A');
+  assert.deepEqual(await cart('first', aId), aCart);
+  const rotated = state(aId).saved;
+  assert.ok(rotated.session_enc !== replacement.session_enc);
+  assert.notEqual(rotated.expires_at, replacement.expires_at);
   const interrupted = new DatabaseSync(stage.paths(aId).accountDb);
   interrupted.prepare(`UPDATE shufersal_login_attempts SET outcome='running', worker='interrupted-worker', expires_at=? WHERE store_account_id=?`)
     .run(Date.now() + 60_000, aId);
   interrupted.close();
   await stage.restart();
   assert.equal((await permitStatus(aId, A)).outcome, 'unknown');
-  assert.deepEqual(state(aId).saved, replacement);
+  assert.deepEqual(state(aId).saved, rotated);
   assert.deepEqual(await cart('first', aId), aCart);
   assert.deepEqual({ local: state(bId), retailer: fixture.snapshots('B') }, bBaseline);
   const stale = await ticket(aBrowser, aId);
@@ -231,6 +236,10 @@ test('personal Shufersal login isolates two browser accounts and fences replacem
   fixture.setup('A', 'ok', end);
   const late = credentials(aBrowser, await ticket(aBrowser, aId), 'A');
   await end.started.promise;
+  const rotation = deferredRead();
+  fixture.rotate('A', rotation);
+  const lateRead = cart('first', aId);
+  await rotation.started.promise;
   stage.offline(true);
   const pending = await disconnect(aBrowser, aId);
   assert.equal(pending.status, 503);
@@ -242,7 +251,9 @@ test('personal Shufersal login isolates two browser accounts and fences replacem
   stage.offline(false);
   assert.match((await page(aBrowser)).html, />Not connected<\/span>/);
   end.released.resolve();
+  rotation.released.resolve();
   assert.equal((await late).status, 303);
+  assert.deepEqual(await lateRead, aCart);
   assert.equal(state(aId).saved.session_enc, null);
   assert.equal(state(aId).saved.expires_at, null);
   assert.equal(state(aId).receipt.outcome, 'disconnected');
@@ -282,7 +293,7 @@ test('personal Shufersal login isolates two browser accounts and fences replacem
   try { assert.ok(loadSession(localB, stage.vault, bId)); } finally { localB.close(); }
   t.diagnostic(JSON.stringify({ version: FULL_VERSION, commit: BUILD.commit, cases: { first: ['rejected', 'unknown', 'connected'], replacement: failures,
     lateReplacement: 'preserved-newer', lateDisconnect: 'disconnected', disconnectAfterOffline: 'resumed', restart: 'active-preserved-and-interruption-unknown',
-    portalRestart: 'permit-refused', expiredPermit: 'refused', signedOutPermit: 'refused' },
+    portalRestart: 'permit-refused', expiredPermit: 'refused', signedOutPermit: 'refused', cookieRotation: 'persisted-and-fenced' },
   before: { A: aCart, B: bCart, legacy: beforeLegacy.cart }, after: { A: fixture.snapshots('A'), B: fixture.snapshots('B'), legacy: fixture.snapshots('legacy') },
   untouchedB: true, leaks: counts }));
 });

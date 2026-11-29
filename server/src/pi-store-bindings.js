@@ -6,7 +6,7 @@ import { AccountMonitor, tokenExpiry } from './accounts.js';
 import { createStores } from './config.js';
 import { createCartJournal } from './db/cart-syncs.js';
 import { openDatabase, transaction } from './db/database.js';
-import { loadSession } from './db/sessions.js';
+import { loadSession, refreshSession } from './db/sessions.js';
 import { createDelivery } from './delivery.js';
 import { jarExpiry, readCookieJar, writeCookieJar } from './shufersal-session.js';
 import { bindingOf, checkBinding, routeError } from './store-routing-contract.js';
@@ -123,6 +123,25 @@ export function createPiStoreBindings({ db, file, stores, vault, env = process.e
     });
   }
 
+  function persistRotatedCookies(entry, account) {
+    if (!entry.scratch || entry.retired) return;
+    const session = readCookieJar(entry.store.env.SHUFERSAL_COOKIE_FILE);
+    if (!session) return;
+    const cookies = JSON.stringify(session.cookies);
+    if (cookies === entry.cookies) return;
+    const expiresAt = jarExpiry(session);
+    if (expiresAt && !(Date.parse(expiresAt) > now())) return;
+    const revision = transaction(account, () => {
+      const row = accountRow(account, entry.id);
+      // An adapter still finishing a read can only refresh the session that it started with.
+      if (!row?.session_enc || !activeStatuses.has(row.status) || digest(row.session_enc) !== entry.revision) return null;
+      refreshSession(account, vault, entry.id, session, { now: now() });
+      account.prepare('UPDATE store_accounts SET expires_at=? WHERE id=?').run(expiresAt, entry.id);
+      return digest(accountRow(account, entry.id).session_enc);
+    });
+    if (revision) Object.assign(entry, { revision, cookies });
+  }
+
   async function bind(input) {
     const binding = checkBinding(input);
     const { id, store, ownerId } = binding;
@@ -193,6 +212,7 @@ export function createPiStoreBindings({ db, file, stores, vault, env = process.e
             store.hiddenTools = new Set(['login']);
           }
           entry = { id: binding.id, revision: currentRevision, busy: 0, store, scratch,
+            ...(scratch && { cookies: JSON.stringify(session.cookies) }),
             monitor: new AccountMonitor({ env: childEnv }), delivery: makeDelivery(childEnv) };
         } catch (error) {
           if (scratch) fs.rmSync(scratch, { recursive: true, force: true });
@@ -220,7 +240,13 @@ export function createPiStoreBindings({ db, file, stores, vault, env = process.e
     let entry;
     try {
       entry = await borrow({ binding, folder, account });
-      return await run({ ...entry, cartJournal: createCartJournal(account, accountDb) });
+      const result = await run({ ...entry, cartJournal: createCartJournal(account, accountDb) });
+      if (!result?.isError) {
+        try { persistRotatedCookies(entry, account); } catch {
+          process.stderr.write('[grocery] could not persist rotated Shufersal cookies\n');
+        }
+      }
+      return result;
     } finally {
       account.close();
       if (entry) {
