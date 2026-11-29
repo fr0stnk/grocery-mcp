@@ -5,15 +5,17 @@ import { bindingOf, routeError, STORE_ROUTING_VERSION, validAccountId } from './
 export const EXPIRY_WARNING_MS = 7 * 86_400_000;
 export const ACCOUNT_STATUS_OPERATION = 'account_status';
 export const ACCOUNT_STATUS_PEER_TIMEOUT_MS = 8000;
+export const SHUFERSAL_CONNECT_PATH = '/account/connect/shufersal';
 export const SCOPED_ACCOUNT_TOOL = { ...ACCOUNT_TOOL,
-  description: 'Check the selected store account logins, their expiry, and the next action available to you.',
-  inputSchema: { ...ACCOUNT_TOOL.inputSchema, properties: { store_account_id: {
+  description: 'Check store connections, login expiry, and how to connect a store or sign in again.',
+  inputSchema: { ...ACCOUNT_TOOL.inputSchema, properties: { store: { type: 'string', enum: Object.keys(STORE_DEFS) }, store_account_id: {
     type: 'string', pattern: '^[A-Za-z0-9][A-Za-z0-9:_-]{0,127}$', description: 'Optionally check only this selected account.',
   } } },
 };
 export const STATUS = {
   connected: 'ACCOUNT_CONNECTED', expiring: 'ACCOUNT_EXPIRING', reconnect: 'ACCOUNT_RECONNECT_REQUIRED',
   unavailable: 'ACCOUNT_STATUS_UNAVAILABLE', revoked: 'ACCOUNT_ACCESS_REVOKED',
+  connect: 'ACCOUNT_CONNECTION_REQUIRED', selfServiceUnavailable: 'ACCOUNT_SELF_SERVICE_UNAVAILABLE',
 };
 const conditions = new Set(['connected', 'rejected', 'missing', 'unavailable', 'unchecked']);
 const accountPrefix = '/account/store/';
@@ -39,6 +41,14 @@ export function configuredAccountOrigin(value) {
 export function expiryIso(value) {
   const time = typeof value === 'string' ? Date.parse(value) : NaN;
   return Number.isFinite(time) ? new Date(time).toISOString() : null;
+}
+
+export function firstConnectionStatus(store, origin) {
+  const missing = { state: 'disconnected', loggedIn: false, expiresAt: null };
+  if (store === 'shufersal' && origin) return { ...missing, code: STATUS.connect,
+    message: 'Connect Shufersal to use this store in Grocery.', action: { type: 'connect', url: origin + SHUFERSAL_CONNECT_PATH } };
+  return { ...missing, code: STATUS.selfServiceUnavailable,
+    message: `${STORE_DEFS[store].label} self-service connection is unavailable. Ask the Grocery administrator about access.` };
 }
 
 export function accountStatusView(account, snapshot, { owner = false, origin = null, now = Date.now() } = {}) {

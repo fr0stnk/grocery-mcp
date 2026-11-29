@@ -7,10 +7,11 @@ import { recordAudit, storeAccountsFor } from './db/people.js';
 import { DbPreferenceStore } from './db/preferences.js';
 import { createStoreSelections } from './db/store-access.js';
 import { PRICE_HISTORY_TOOL } from './history.js';
+import { StoreError } from './normalize.js';
 import { ADD_BASKET_TOOL } from './order.js';
 import { cartJson } from './rami-cart.js';
 import { SEARCH_TOOL } from './search.js';
-import { ACCOUNT_STATUS_PEER_TIMEOUT_MS, accountStatusView, accountWarnings, readAccountStatus, SCOPED_ACCOUNT_TOOL } from './store-account-status.js';
+import { ACCOUNT_STATUS_PEER_TIMEOUT_MS, accountStatusView, accountWarnings, firstConnectionStatus, readAccountStatus, SCOPED_ACCOUNT_TOOL } from './store-account-status.js';
 import { bindingOf, checkBinding, checkExpectedAccount, isRecord, requireRoutingVersion, routeError, routedOwnerOnly, routedRead,
   STORE_ROUTING_VERSION, validAccountId, validStoreId } from './store-routing-contract.js';
 
@@ -49,13 +50,19 @@ function basketWriteTool(accounts) {
   } };
 }
 
-export function createSentinelStoreRouter({ db, history, requestPi, accountOrigin = null, now = Date.now }) {
+export function createSentinelStoreRouter({ db, history, requestPi, accountOrigin = null, personalShufersal = false, now = Date.now }) {
   const selections = createStoreSelections(db);
   const active = db.prepare('SELECT 1 FROM users WHERE id = ? AND disabled_at IS NULL');
 
   function rights(principal) {
     if (!active.get(principal.userId)) throw routeError('FORBIDDEN');
     return storeAccountsFor(db, principal.userId);
+  }
+
+  function missingConnection(principal, store) {
+    if (personalShufersal && !rights(principal).some(row => row.store === store) &&
+        !selections.list(principal.userId).some(row => row.store === store)) return firstConnectionStatus(store, accountOrigin);
+    return null;
   }
 
   function current(principal, store, legacy = [], expected, allowDisconnected = false) {
@@ -135,16 +142,19 @@ export function createSentinelStoreRouter({ db, history, requestPi, accountOrigi
   }
 
   async function accountStatus(principal, args) {
-    if (!isRecord(args) || Object.keys(args).some(key => key !== 'store_account_id')) throw routeError('INVALID_ARGUMENT');
-    const id = args.store_account_id;
+    if (!isRecord(args) || Object.keys(args).some(key => key !== 'store_account_id' && key !== 'store')) throw routeError('INVALID_ARGUMENT');
+    const { store: requested, store_account_id: id } = args;
+    if (requested !== undefined && !validStoreId(requested)) throw routeError('INVALID_ARGUMENT');
     const grants = rights(principal);
-    let checked = storeIds;
+    let checked = requested ? [requested] : storeIds;
     if (id !== undefined) {
       if (!validAccountId(id)) throw routeError('INVALID_ARGUMENT');
       const granted = grants.find(row => row.id === id);
       const selected = selections.list(principal.userId).find(row => row.id === id);
       if (!granted && !selected) throw routeError('FORBIDDEN');
-      checked = [(granted ?? selected).store];
+      const store = (granted ?? selected).store;
+      if (requested && requested !== store) throw routeError('INVALID_ARGUMENT');
+      checked = [store];
     }
     const explicit = selections.list(principal.userId);
     const needsLegacy = checked.some(store => !explicit.some(row => row.store === store) && grants.some(row => row.store === store));
@@ -164,7 +174,10 @@ export function createSentinelStoreRouter({ db, history, requestPi, accountOrigi
         if (!account && registryUnavailable && rights(principal).some(row => row.store === store)) {
           return [store, accountStatusView({ store }, { condition: 'unavailable' })];
         }
-        if (!account) return null;
+        if (!account) {
+          const status = missingConnection(principal, store);
+          return status ? [store, status] : null;
+        }
         checkExpectedAccount(account, id);
         return [store, await scopedStatus(principal, account, legacy, true)];
       } catch (error) {
@@ -310,8 +323,11 @@ export function createSentinelStoreRouter({ db, history, requestPi, accountOrigi
       }
     }).filter(Boolean);
     let legacy = [];
-    try { legacy = await legacyBindings(saved.length === 1 ? saved[0].id : undefined); } catch (error) {
-      if (name && name !== INFO && name !== PRICE_HISTORY_TOOL.name) throw error;
+    if (!catalogRequest || !personalShufersal || rights(principal).some(row => checked.includes(row.store) &&
+        !saved.some(a => a.store === row.store) && !failures.has(row.store))) {
+      try { legacy = await legacyBindings(saved.length === 1 ? saved[0].id : undefined); } catch (error) {
+        if (name && name !== INFO && name !== PRICE_HISTORY_TOOL.name) throw error;
+      }
     }
     const scope = checked.flatMap(id => {
       try {
@@ -323,7 +339,13 @@ export function createSentinelStoreRouter({ db, history, requestPi, accountOrigi
         return [];
       }
     });
-    if (wanted.some(id => !failures.has(id) && !scope.some(account => account.store === id))) throw routeError('FORBIDDEN');
+    const missing = new Map();
+    if (catalogRequest) for (const store of checked) {
+      if (args.source?.store === store || failures.has(store) || scope.some(account => account.store === store)) continue;
+      const status = missingConnection(principal, store);
+      if (status) missing.set(store, status);
+    }
+    if (wanted.some(id => !failures.has(id) && !missing.has(id) && !scope.some(account => account.store === id))) throw routeError('FORBIDDEN');
     if (name === PRICE_HISTORY_TOOL.name) return local(principal, scope, legacy).call(params);
     let descriptor = [];
     try { descriptor = await describe(principal, scope); } catch (error) {
@@ -355,12 +377,14 @@ export function createSentinelStoreRouter({ db, history, requestPi, accountOrigi
         return [];
       }
     });
-    if (!ready.length && failures.size === 1) throw failures.values().next().value;
+    if (!ready.length && failures.size === 1 && !missing.size) throw failures.values().next().value;
+    for (const [store, status] of missing) failures.set(store, new StoreError(status.message, status.code));
     const answer = await local(principal, ready, legacy, { failures }).call(params);
     if (!catalogRequest || answer.isError) return answer;
     const statuses = await Promise.all([
       ...ready.map(async account => [account.store, await scopedStatus(principal, account, legacy, false)]),
       ...Array.from(failures, async ([store, error]) => {
+        if (missing.has(store)) return [store, missingConnection(principal, store) ?? accountStatusView({ store }, { condition: 'unavailable' })];
         const account = scope.find(row => row.id === error.storeAccountId && row.store === store);
         const status = account && error.code === 'ACCOUNT_RECONNECT_REQUIRED' ? await scopedStatus(principal, account, legacy, false, true) :
           failureStatus(principal, store, error);
@@ -369,6 +393,7 @@ export function createSentinelStoreRouter({ db, history, requestPi, accountOrigi
     ]);
     const accountStatuses = Object.fromEntries(statuses);
     const body = cartJson(answer);
+    for (const store of missing.keys()) body.stores[store].code = accountStatuses[store].code;
     delete body.accountWarnings;
     const warnings = accountWarnings(accountStatuses);
     return result({ ...body, accountStatuses, ...(warnings.length && { accountWarnings: warnings }) });

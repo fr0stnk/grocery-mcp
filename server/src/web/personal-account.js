@@ -7,17 +7,17 @@ import { databaseFile, openDatabase, transaction } from '../db/database.js';
 import { parseMembers } from '../db/identities.js';
 import { storeAccountsFor } from '../db/people.js';
 import { createProfileStore } from '../db/profile.js';
-import { createStoreAccessManager } from '../db/store-access.js';
+import { createStoreAccessManager, createStoreSelections } from '../db/store-access.js';
 import { createVault } from '../db/vault.js';
 import { createPeerClient, readPeerConfig } from '../peer.js';
 import { createSentinelShufersal } from '../sentinel-shufersal.js';
 import { personalShufersalEnabled } from '../shufersal-login-contract.js';
-import { accountDetailPath, accountIdFromPath, accountStatusView, readAccountStatus } from '../store-account-status.js';
+import { accountDetailPath, accountIdFromPath, accountStatusView, readAccountStatus, SHUFERSAL_CONNECT_PATH } from '../store-account-status.js';
 import { validAccountId } from '../store-routing-contract.js';
 import { ACCOUNT_HEADERS, readForm } from './account.js';
 import { ACCOUNT_SESSION_COOKIE as SESSION_COOKIE, readBrowserCookie } from './browser-cookies.js';
 import { ACCOUNT_CALLBACK, createBrowserOidc, httpsUrl } from './browser-oidc.js';
-import { renderPage, renderShufersalCredentials, renderSignIn, renderStoreAccountDetail } from './pages.js';
+import { renderPage, renderShufersalConnect, renderShufersalCredentials, renderSignIn, renderStoreAccountDetail } from './pages.js';
 import { SHUFERSAL_CREDENTIALS } from './pi-shufersal-login.js';
 
 const LOGIN_COOKIE = '__Host-grocery_login';
@@ -32,11 +32,12 @@ const FIELDS = {
   profile: ['firstName', 'lastName', 'phone'],
   address: ['city', 'street', 'houseNumber', 'apartment', 'floor', 'entrance', 'notes'],
   logout: [],
+  'connect-first-shufersal': [],
   'connect-shufersal': ['store_account_id'],
   'disconnect-shufersal': ['store_account_id'],
   ...STORE_ACTIONS,
 };
-const SHUFERSAL_ACTIONS = new Set(['connect-shufersal', 'disconnect-shufersal']);
+const SHUFERSAL_ACTIONS = new Set(['connect-first-shufersal', 'connect-shufersal', 'disconnect-shufersal']);
 
 const setCookie = (name, value, age) => `${name}=${value}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${age}`;
 const clearCookie = name => setCookie(name, '', 0);
@@ -77,11 +78,16 @@ function records(age, now) {
 function personalAccountHandler({ origin, db, vault, oidc, identities, shufersal, storeAccess, requestPi, now, statusNow }) {
   const logins = records(LOGIN_AGE, now);
   const sessions = records(SESSION_AGE, now);
+  const selections = shufersal && createStoreSelections(db);
+  const hasShufersal = id => storeAccountsFor(db, id).some(row => row.store === 'shufersal') ||
+    selections.list(id).some(row => row.store === 'shufersal');
 
   async function view(person, session, flash, status) {
     const profile = createProfileStore(db, vault, person.id, { keepEmail: true });
     const connection = shufersal ? status ?? await shufersal.status(person.id).catch(() => ({ outcome: 'unavailable', connected: false })) : null;
-    return renderPage({ ...profile.read(), personal: { signInEmail: person.verifiedEmail, shufersal: connection, storeAccess: storeAccess?.view(person.id) }, vaultReady: true,
+    const access = storeAccess?.view(person.id);
+    const ramiUnavailable = shufersal && !access.accounts.some(row => row.store === 'rami-levy') && !access.revoked.includes('rami-levy');
+    return renderPage({ ...profile.read(), personal: { signInEmail: person.verifiedEmail, shufersal: connection, ramiUnavailable, storeAccess: access }, vaultReady: true,
       csrf: action => csrfToken(session, action), flash });
   }
 
@@ -105,10 +111,14 @@ function personalAccountHandler({ origin, db, vault, oidc, identities, shufersal
       if (req.method === 'GET' && url.pathname === '/account/login') {
         const targets = url.searchParams.getAll('store_account_id');
         const [accountId] = targets;
+        const connect = url.searchParams.getAll('connect');
         if (targets.length && (!storeAccess || targets.length !== 1 || !validAccountId(accountId))) return send(400, 'Choose a valid store account.');
+        if (connect.length && (!shufersal || targets.length || connect.length !== 1 || connect[0] !== 'shufersal')) {
+          return send(400, 'Choose a valid store connection.');
+        }
         logins.delete(loginId);
         const login = await oidc.start();
-        const id = logins.add({ ...login, accountId });
+        const id = logins.add({ ...login, returnPath: connect.length ? SHUFERSAL_CONNECT_PATH : accountId ? accountDetailPath(accountId) : '/account' });
         if (!id) return send(429, 'Sign-in is busy. Try again shortly.');
         return redirect(login.url.href, setCookie(LOGIN_COOKIE, id, LOGIN_AGE));
       }
@@ -136,10 +146,16 @@ function personalAccountHandler({ origin, db, vault, oidc, identities, shufersal
         sessions.delete(session);
         const id = sessions.add(user);
         if (!id) return send(429, 'Sign-in is busy. Try again shortly.', headers);
-        return redirect(login.accountId ? accountDetailPath(login.accountId) : '/account', [clearCookie(LOGIN_COOKIE), setCookie(SESSION_COOKIE, id, SESSION_AGE)]);
+        return redirect(login.returnPath, [clearCookie(LOGIN_COOKIE), setCookie(SESSION_COOKIE, id, SESSION_AGE)]);
       }
 
       const user = sessions.get(session);
+      if (req.method === 'GET' && url.pathname === SHUFERSAL_CONNECT_PATH && shufersal) {
+        if (!user) return redirect('/account/login?connect=shufersal');
+        const person = identities.requireUser(user);
+        if (hasShufersal(person.id)) return redirect('/account');
+        return page(200, renderShufersalConnect(action => csrfToken(session, action)));
+      }
       const accountId = accountIdFromPath(url.pathname);
       if (req.method === 'GET' && storeAccess && validAccountId(accountId)) {
         if (!user) return redirect(`/account/login?${new URLSearchParams({ store_account_id: accountId })}`);
@@ -204,7 +220,8 @@ function personalAccountHandler({ origin, db, vault, oidc, identities, shufersal
       if (SHUFERSAL_ACTIONS.has(action)) {
         const person = identities.requireUser(user);
         try {
-          if (action === 'connect-shufersal') {
+          if (action === 'connect-first-shufersal' && hasShufersal(person.id)) return redirect('/account');
+          if (action !== 'disconnect-shufersal') {
             const ticket = await shufersal.begin(person.id, fields.store_account_id, session, sessions.expires(session));
             return page(200, renderShufersalCredentials({ ...ticket, action: SHUFERSAL_CREDENTIALS }));
           }

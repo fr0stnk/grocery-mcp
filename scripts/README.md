@@ -28,7 +28,7 @@ Run `npm run test:shufersal-login` from `server/` for the personal Shufersal pil
 
 Run `npm run test:store-sharing` from `server/` for shared-store acceptance. The fixture opens the MCP sessions before issuing grants from the personal account page. It checks role changes, one shared cart, a queued request during revocation and restoration of three synthetic carts. [Sharing and verification](../server/README.md#sharing-store-accounts)
 
-Run `npm run test:store-account-status` from `server/` to check selected-account warnings, both expiry boundaries, loss and recovery of the private link, and the role-specific return after OIDC. An installed Playwright can additionally run the return flow in mobile Chromium. The diagnostic contains synthetic cart snapshots, status codes and browser assertions. [Status stand and mobile settings](../server/README.md#selected-account-status)
+Run `npm run test:store-account-status` from `server/` to check selected-account warnings, expiry, private link recovery and the return after OIDC. With Playwright installed the same test follows the first Shufersal link in mobile Chromium, connects a synthetic account and checks its selected cart through MCP. The diagnostic contains synthetic cart snapshots, status codes and browser assertions. [Status stand and mobile settings](../server/README.md#selected-account-status)
 
 ## `set_rami_levy_tokens.py`
 

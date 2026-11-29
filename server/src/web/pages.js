@@ -1,4 +1,4 @@
-import { accountDetailPath, STATUS as ACCOUNT_STATUS } from '../store-account-status.js';
+import { accountDetailPath, firstConnectionStatus, STATUS as ACCOUNT_STATUS } from '../store-account-status.js';
 
 const esc = (v) =>
   String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -107,6 +107,13 @@ ${storeAccountId && (connected || expiresAt || ['pending', 'running', 'unknown',
     form('disconnect-shufersal', csrf, hidden, 'Disconnect Shufersal') : ''}</section>`;
 }
 
+export function renderShufersalConnect(csrf) {
+  return accountPage(`<header><h1>Connect Shufersal</h1></header><section>
+<p>Connect your Shufersal account to use it in Grocery.</p>
+${form('connect-first-shufersal', csrf, '', 'Continue to Shufersal sign-in')}
+<p><a href="/account">Back to account</a></p></section>`);
+}
+
 export function renderShufersalCredentials({ storeAccountId, attempt, action }) {
   return accountPage(`<header><h1>Connect Shufersal</h1></header><section>
 <p class="hint">Grocery uses these details once to sign in to your Shufersal account.</p>
@@ -168,7 +175,9 @@ export function renderPage({ profile, address, accounts, csrf, flash, vaultReady
 ${personal ? form('logout', csrf, '', 'Sign out') : ''}</header>
 ${flash ? `<p class="flash ${flash.ok ? 'ok' : 'err'}" role="status">${esc(flash.message)}</p>` : ''}
 ${vaultReady ? '' : '<p class="flash err">The server has no master key (GROCERY_MASTER_KEY), so the phone, address and logins cannot be saved yet.</p>'}
-${personal ? `${personal.shufersal ? personalShufersal(personal.shufersal, csrf) : ''}${personal.storeAccess ? personalStores(personal.storeAccess, csrf) : ''}` :
+${personal ? `${personal.shufersal ? personalShufersal(personal.shufersal, csrf) : ''}${personal.ramiUnavailable ?
+    `<section class="store"><header><h2>Rami Levy</h2></header><p role="status">${esc(firstConnectionStatus('rami-levy').message)}</p></section>` : ''}${
+    personal.storeAccess ? personalStores(personal.storeAccess, csrf) : ''}` :
     `<section><h2>Store logins</h2><div class="stores">${accounts.map((acc) => storeCard(acc, csrf)).join('') || '<p class="meta">No stores are configured on this server.</p>'}</div></section>`}
 ${profileUnavailable ? '<section><h2>Profile and delivery address</h2><p>These details are temporarily unavailable.</p></section>' : `<section><h2>Profile</h2>${form('profile', csrf, `<div class="grid">
   ${field('firstName', 'First name', profile.firstName, { required: true, autocomplete: 'given-name' })}

@@ -475,7 +475,7 @@ It connects three Shufersal accounts through test HTTPS OIDC and local mTLS. The
 
 ### Selected account status
 
-With store account routing enabled, `account_status` checks the caller's selected account for each store. Pass `store_account_id` to check one selected account. The response retains `stores`, `warnings` and `checkedAt`. Each entry identifies the account and reports `code`, `state`, `loggedIn`, `expiresAt`, `message` and an `action` when needed.
+With store account routing enabled, `account_status` checks both stores by default. Pass `store` to check only `shufersal` or `rami-levy`, or `store_account_id` to check a selected account. The response retains `stores`, `warnings` and `checkedAt`. Each entry reports `code`, `state`, `loggedIn`, `expiresAt`, `message`, the account ID when known, and an `action` when available.
 
 | Code | Meaning |
 | --- | --- |
@@ -484,10 +484,14 @@ With store account routing enabled, `account_status` checks the caller's selecte
 | `ACCOUNT_RECONNECT_REQUIRED` | The session is missing, expired, or the store explicitly refused it. `reason` identifies the case. The expiry instant counts as expired. |
 | `ACCOUNT_STATUS_UNAVAILABLE` | The check could not establish session health. Retry after the store or private link recovers. If Pi could not confirm a legacy binding, its ID is omitted. |
 | `ACCOUNT_ACCESS_REVOKED` | Access to the saved selection ended. Select an available account. |
+| `ACCOUNT_CONNECTION_REQUIRED` | The personal Shufersal pilot can open a first connection for a user without a Shufersal grant or selection. Use `action.type: connect` and its HTTPS URL. |
+| `ACCOUNT_SELF_SERVICE_UNAVAILABLE` | A store has no connection for this user and self-service sign-in is unavailable. Ask the Grocery administrator about access. |
 
 Pi reads the active session and expiry for that binding, including Shufersal cookies refreshed during normal calls. The live Shufersal check uses a read-only store request. A confirmed rejection can be remembered for that specific session. A timeout, challenge or network failure leaves it intact. Search and basket comparison attach `accountStatuses` using the latest Pi metadata and keep the string array `accountWarnings` when attention is needed. These metadata reads show `loggedIn: null` when they have no live confirmation. Joint catalog requests can still return the other store when one account is unavailable.
 
 Set `GROCERY_PERSONAL_ACCOUNT_ORIGIN` on the Sentinel peer to add HTTPS action links. The account page checks the current grant again after Grocery sign-in and opens the requested account without changing the MCP selection. A personal Shufersal owner can start sign-in again from that page. A shopper or viewer is directed to the account owner. A legacy owner uses their existing login workflow.
+
+In the personal Shufersal pilot, a Grocery MCP user without a Shufersal grant can follow the first-connection URL. Pocket ID returns to the Shufersal connection page. Continue there to open the existing Pi credential form. Grocery grants access after the verification read succeeds and selects the new binding when there is no saved Shufersal selection. The personal account shows the status of Rami Levy self-service until the user has a Rami Levy grant, then shows the granted account's card. Joint search and comparison keep the available store's results and return the missing store's action in `accountStatuses`. A one-store query reports only that store's action.
 
 Run the isolated status and OIDC fixture from `server/` with Node.js 22 and OpenSSL.
 
@@ -495,7 +499,7 @@ Run the isolated status and OIDC fixture from `server/` with Node.js 22 and Open
 npm run test:store-account-status
 ```
 
-To include the actual mobile-browser scenario, set `GROCERY_TEST_PLAYWRIGHT_ENTRY` to an installed Playwright `index.mjs` and run the same command. Use Playwright Chromium or set `GROCERY_TEST_CHROMIUM_CHANNEL=chrome` to use an installed Chrome. The fixture starts fresh mobile browser contexts for the store owner and shopper and follows the action URL returned by MCP. Both the browser scenario and the HTTP fixture use signed test OIDC, two private peers, a synthetic retailer and disposable databases.
+To include the mobile-browser scenarios, set `GROCERY_TEST_PLAYWRIGHT_ENTRY` to an installed Playwright `index.mjs` and run the same command. Use Playwright Chromium or set `GROCERY_TEST_CHROMIUM_CHANNEL=chrome` to use an installed Chrome. The fixture follows the first-connection URL from MCP, signs in on mobile, connects a synthetic session through Pi, and reads the automatically selected cart over MCP. It also covers returning owners and shoppers. Both the browser scenarios and the HTTP fixture use signed test OIDC, two private peers, synthetic retailers and disposable databases.
 
 ## Configuration
 

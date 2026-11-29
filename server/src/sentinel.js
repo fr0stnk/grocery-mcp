@@ -81,7 +81,7 @@ export async function startSentinelPeer({ file, peer, requestPi = createPeerClie
     if (personalShufersal && !accountRouting) throw new Error('Personal Shufersal requires Sentinel store routing');
     const authorizeLogin = personalShufersal ? createShufersalPermitVerifier(db) : null;
     const accountOrigin = accountRouting ? configuredAccountOrigin(env.GROCERY_PERSONAL_ACCOUNT_ORIGIN) : null;
-    const dispatchTools = createSentinelPeerDispatcher({ db, history, requestPi, accountRouting, accountOrigin, now });
+    const dispatchTools = createSentinelPeerDispatcher({ db, history, requestPi, accountRouting, accountOrigin, personalShufersal, now });
     const server = await startPeer(peer, request => {
       if (authorizeLogin && request?.op === LOGIN_OPERATIONS.authorize) return authorizeLogin(request);
       const account = accounts.get(request?.op);

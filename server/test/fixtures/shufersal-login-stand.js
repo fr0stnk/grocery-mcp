@@ -15,6 +15,7 @@ import { startSentinelPeer } from '../../src/sentinel.js';
 import { SHUFERSAL } from '../../src/shufersal-login-contract.js';
 import { routeError } from '../../src/store-routing-contract.js';
 import { startPiShufersalLogin } from '../../src/web/pi-shufersal-login.js';
+import { fixtureAdapter, seedCart } from './store-routing-adapter.js';
 import { credentials } from './peer-tls.js';
 
 const host = '127.0.0.1';
@@ -118,13 +119,14 @@ export async function shufersalRetailer() {
     close: () => close(server), markers: ['synthetic-stage3-username-', 'synthetic-stage3-password-', 'synthetic-stage3-cookie-'] };
 }
 
-export async function shufersalStage({ env, origin, pi, piFile, folder }, { statusNow = Date.now, statusTimeoutMs } = {}) {
+export async function shufersalStage({ env, origin, pi, piFile, folder }, { statusNow = Date.now, statusTimeoutMs, withRami = false, peerTimeoutMs = 4000 } = {}) {
   env.GROCERY_STORE_ACCOUNT_ROUTING = '1';
   env.GROCERY_PERSONAL_SHUFERSAL = '1';
   const vault = createVault(env);
   const tls = await credentials(folder);
   const fixture = await shufersalRetailer();
   const legacy = loadPiStoreBindings(pi, [SHUFERSAL]).accounts[0];
+  const rami = withRami ? loadPiStoreBindings(pi, ['rami-levy']).accounts[0] : null;
   const legacyFile = path.join(path.dirname(piFile), 'legacy-shufersal.json');
   const storeEnv = { GROCERY_STORES: SHUFERSAL, GROCERY_SHUFERSAL_ENTRY: fileURLToPath(new URL('./shufersal-login-adapter.js', import.meta.url)),
     GROCERY_SHUFERSAL_ORIGIN: fixture.origin, SHUFERSAL_COOKIE_FILE: legacyFile,
@@ -148,20 +150,28 @@ export async function shufersalStage({ env, origin, pi, piFile, folder }, { stat
   };
   const sentinel = await startSentinelPeer({ file: env.GROCERY_DATABASE_FILE, env, requestPi, now: statusNow,
     peer: { ...tls.sentinel, host, port: 0, peer: host, peerFingerprint: tls.pi.fingerprint } });
-  const requestSentinel = createPeerClient({ ...tls.pi, peer: host, remotePort: sentinel.address().port, peerFingerprint: tls.sentinel.fingerprint, timeoutMs: 4000 });
+  const requestSentinel = createPeerClient({ ...tls.pi, peer: host, remotePort: sentinel.address().port, peerFingerprint: tls.sentinel.fingerprint, timeoutMs: peerTimeoutMs });
 
   async function start() {
     const db = await openDatabase(piFile);
     if (!centralWriteStatus(db).locked) throw new Error('Test Pi must have a central guard');
     const stores = createStores(storeEnv);
     stores[0].storeAccountId = legacy.id;
-    const bindings = createPiStoreBindings({ db, file: piFile, stores, vault, env: storeEnv, temporaryShufersalSessions: true, now: statusNow, statusTimeoutMs });
+    if (rami) {
+      const cart = path.join(path.dirname(piFile), 'fixture-rami-cart.db');
+      seedCart(cart, 'fixture-rami', 2);
+      const adapter = fixtureAdapter({ GROCERY_STORES: 'rami-levy', RAMI_LEVY_DB_PATH: cart }, []);
+      adapter.storeAccountId = rami.id;
+      stores.push(adapter);
+    }
+    const bindings = createPiStoreBindings({ db, file: piFile, stores, vault, env: storeEnv, delivery: async () => null,
+      temporaryShufersalSessions: true, now: statusNow, statusTimeoutMs });
     const candidate = createShufersalCandidate({ env: storeEnv, loginTimeoutMs: 1200, readTimeoutMs: 9000 });
     const staged = createPiShufersal({ bindings, vault, candidate, requestSentinel: async request => {
       peerTraffic.push(JSON.stringify(request));
       return requestSentinel(request);
     } });
-    const dispatch = createPiStoreRouter({ bindings, delivery: async () => null });
+    const dispatch = createPiStoreRouter({ bindings });
     const openPeer = port => startPeer({ ...tls.pi, host, port, peer: host, peerFingerprint: tls.sentinel.fingerprint },
       request => (staged.operations.get(request?.op) ?? dispatch)(request));
     let piPeer = await openPeer(0);
@@ -172,7 +182,7 @@ export async function shufersalStage({ env, origin, pi, piFile, folder }, { stat
       else if (!value && piPeer.listening) await close(piPeer);
     };
     return { bindings, credentials, setPeerOnline, send: createPeerClient({ ...tls.sentinel, peer: host, remotePort: peerPort,
-      peerFingerprint: tls.pi.fingerprint, timeoutMs: 4000 }),
+      peerFingerprint: tls.pi.fingerprint, timeoutMs: peerTimeoutMs }),
     async close() {
       await Promise.all([close(credentials), setPeerOnline(false)]);
       await Promise.all([bindings.close(), ...stores.map(store => store.close())]);
@@ -180,7 +190,7 @@ export async function shufersalStage({ env, origin, pi, piFile, folder }, { stat
     } };
   }
   runtime = await start();
-  return { legacy, legacyFile, vault, fixture, peerTraffic, requestPi, requestSentinel,
+  return { legacy, legacyFile, rami, vault, fixture, peerTraffic, requestPi, requestSentinel,
     credentialPort: () => runtime.credentials.address().port,
     paths: id => runtime.bindings.paths(id),
     offline(value) { offline = value; },

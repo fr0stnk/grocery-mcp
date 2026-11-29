@@ -6,7 +6,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { createTokenVerifier } from '../src/auth.js';
 import { createRemoteSignIn } from '../src/cutover-accounts.js';
 import { createSentinelRelay } from '../src/cutover.js';
-import { EXPIRY_WARNING_MS, STATUS, accountDetailPath, configuredAccountOrigin } from '../src/store-account-status.js';
+import { EXPIRY_WARNING_MS, STATUS, accountDetailPath, configuredAccountOrigin, SHUFERSAL_CONNECT_PATH } from '../src/store-account-status.js';
 import { BUILD, FULL_VERSION } from '../src/version.js';
 import { SHUFERSAL_CREDENTIALS } from '../src/web/pi-shufersal-login.js';
 import { personalAccountStand } from './fixtures/personal-account-stand.js';
@@ -31,7 +31,8 @@ test('only a configured HTTPS origin can produce a store account link', () => {
 test('connection status follows the exact selection, Pi clock, session and browser grant', async t => {
   let clock = Date.now();
   const statusNow = () => clock;
-  const stand = await personalAccountStand({ statusNow, provision: context => shufersalStage(context, { statusNow, statusTimeoutMs: 2000 }) });
+  const stand = await personalAccountStand({ statusNow, provision: context => shufersalStage(context, { statusNow, statusTimeoutMs: 2000,
+    withRami: true, peerTimeoutMs: 15000 }) });
   const { origin, stage, db } = stand;
   const { fixture } = stage;
   const clients = [];
@@ -47,7 +48,7 @@ test('connection status follows the exact selection, Pi clock, session and brows
     let request = await browse(start, { headers: { 'user-agent': 'Grocery synthetic mobile HTTP client' } });
     if (start !== '/account/login') {
       assert.equal(request.status, 303);
-      assert.match(request.headers.get('location'), /^\/account\/login\?store_account_id=/);
+      assert.match(request.headers.get('location'), /^\/account\/login\?(store_account_id=|connect=shufersal$)/);
       request = await browse(request.headers.get('location') + '&next=https%3A%2F%2Fexample.invalid');
     }
     const authorize = new URL(request.headers.get('location'));
@@ -61,11 +62,12 @@ test('connection status follows the exact selection, Pi clock, session and brows
   }
   const page = async (session, url = '/account') => (await browse(url, { headers: { cookie: session } })).text();
   const form = (session, html, action, fields) => post(`/account/${action}`, session, { csrf: csrfIn(html, action), ...fields });
-  async function connect(session, retailAccount) {
-    const opened = await form(session, await page(session), 'connect-shufersal', {});
+  async function connect(session, retailAccount, from) {
+    const opened = await form(session, await page(session, from), from ? 'connect-first-shufersal' : 'connect-shufersal', {});
     const html = await opened.text();
     assert.equal(opened.status, 200);
     const id = hidden(html, 'store_account_id');
+    if (from) assert.equal(db.prepare('SELECT 1 FROM store_access WHERE store_account_id=?').get(id), undefined);
     const saved = await post(SHUFERSAL_CREDENTIALS, session, { store_account_id: id, attempt: hidden(html, 'attempt'),
       username: fixture.username(retailAccount), password: fixture.password(retailAccount) });
     assert.equal(saved.status, 303);
@@ -85,7 +87,9 @@ test('connection status follows the exact selection, Pi clock, session and brows
     await client.connect(left);
     return { client, identity };
   }
-  const call = async (client, name, args = {}) => parsed(await client.callTool({ name, arguments: args }));
+  const call = async (client, name, args = {}) => parsed(await client.callTool({ name, arguments: args }).catch(error => {
+    throw new Error(`MCP fixture call ${name} failed`, { cause: error });
+  }));
   const pinned = id => ({ store_account_id: id });
   const select = (client, id) => call(client, 'select_store_account', { ...pinned(id), store });
   const status = (client, id) => call(client, 'account_status', id === undefined ? {} : pinned(id));
@@ -97,10 +101,97 @@ test('connection status follows the exact selection, Pi clock, session and brows
   };
   const oBrowser = await signIn('first');
   const sBrowser = await signIn('second');
-  const A = await connect(oBrowser, 'A');
-  const B = await connect(sBrowser, 'B');
-  const { client: O } = await mcp('first');
+  const { client: O, identity: first } = await mcp('first');
   const { client: S, identity: shopper } = await mcp('second');
+  const initialPage = await page(oBrowser);
+  assert.match(initialPage, /<h2>Shufersal<\/h2>/);
+  assert.match(initialPage, /<h2>Rami Levy<\/h2>/);
+  assert.match(initialPage, /Rami Levy self-service connection is unavailable/);
+  assert.doesNotMatch(initialPage, /(?:href|action)="[^"\s]*connect[^"\s]*rami/);
+  assert.deepEqual(await call(O, 'list_store_accounts'), { accounts: [], selections: [] });
+  const beforeConnect = await status(O);
+  assert.equal(beforeConnect.stores[store].code, STATUS.connect);
+  assert.equal(beforeConnect.stores[store].storeAccountId, undefined);
+  const firstLink = beforeConnect.stores[store].action;
+  assert.deepEqual(firstLink, { type: 'connect', url: origin + SHUFERSAL_CONNECT_PATH });
+  assert.equal(beforeConnect.stores['rami-levy'].code, STATUS.selfServiceUnavailable);
+  assert.equal(beforeConnect.stores['rami-levy'].action, undefined);
+  assert.equal(beforeConnect.warnings.length, 2);
+  const single = await call(O, 'account_status', { store });
+  assert.deepEqual(Object.keys(single.stores), [store]);
+  assert.equal((await call(O, 'account_status', { store: 'other' })).error.code, 'INVALID_ARGUMENT');
+  const empty = await call(O, 'search_all_stores', { stores: [store], query: 'חלב 3%' });
+  assert.deepEqual(Object.keys(empty.accountStatuses), [store]);
+  assert.equal(empty.accountStatuses[store].code, STATUS.connect);
+  assert.deepEqual(empty.results, []);
+  assert.equal(empty.stores[store].code, STATUS.connect);
+  db.prepare("INSERT INTO store_access VALUES (?,?,'viewer','fixture')").run(stage.rami.id, shopper.userId);
+  const ramiOnly = await call(S, 'compare_basket', { items: [{ query: 'חלב' }] });
+  assert.ok(ramiOnly.items[0].offers['rami-levy']);
+  assert.deepEqual(ramiOnly.accountStatuses[store].action, firstLink);
+  db.prepare('DELETE FROM store_access WHERE store_account_id=? AND user_id=?').run(stage.rami.id, shopper.userId);
+  const freshBrowser = await signIn('first', firstLink.url, SHUFERSAL_CONNECT_PATH);
+  const freshPage = await page(freshBrowser, SHUFERSAL_CONNECT_PATH);
+  assert.match(freshPage, /Continue to Shufersal sign-in/);
+  assert.deepEqual(await call(O, 'list_store_accounts'), { accounts: [], selections: [] });
+  assert.equal((await post('/account/connect-first-shufersal', freshBrowser, { csrf: 'wrong' })).status, 403);
+  assert.equal((await browse('/account/login?connect=rami-levy')).status, 400);
+  assert.equal((await browse('/account/login?connect=shufersal&connect=shufersal')).status, 400);
+  assert.equal((await browse('/account/login?connect=shufersal&store_account_id=a')).status, 400);
+  let firstMobile;
+  let A;
+  if (process.env.GROCERY_TEST_PLAYWRIGHT_ENTRY) {
+    const { chromium, devices } = await import(process.env.GROCERY_TEST_PLAYWRIGHT_ENTRY);
+    const browser = await chromium.launch({ headless: true, channel: process.env.GROCERY_TEST_CHROMIUM_CHANNEL });
+    try {
+      const mobile = await browser.newContext({ ...devices['Pixel 7'], ignoreHTTPSErrors: true });
+      const tab = await mobile.newPage();
+      await tab.goto(firstLink.url);
+      assert.equal(new URL(tab.url()).origin, stand.issuer);
+      await tab.getByRole('link', { name: 'Sign in as first' }).click();
+      await tab.getByRole('heading', { name: 'Connect Shufersal' }).waitFor();
+      assert.equal(tab.url(), firstLink.url);
+      const width = await tab.evaluate(() => globalThis.innerWidth);
+      assert.ok(width < 500);
+      await tab.getByRole('button', { name: 'Continue to Shufersal sign-in' }).click();
+      const credentials = tab.locator(`form[action="${SHUFERSAL_CREDENTIALS}"]`);
+      A = await credentials.locator('input[name="store_account_id"]').inputValue();
+      assert.equal(db.prepare('SELECT 1 FROM store_access WHERE store_account_id=?').get(A), undefined);
+      await credentials.locator('input[name="username"]').fill(fixture.username('A'));
+      await credentials.locator('input[name="password"]').fill(fixture.password('A'));
+      await tab.getByRole('button', { name: 'Verify login' }).click();
+      await tab.getByText('Connected', { exact: true }).first().waitFor();
+      firstMobile = { width, browser: browser.version(), returnedFromOidc: true, connected: true };
+    } finally { await browser.close(); }
+  } else A = await connect(freshBrowser, 'A', SHUFERSAL_CONNECT_PATH);
+  assert.deepEqual((await call(O, 'list_store_accounts')).selections, [{ store, storeAccountId: A }]);
+  assert.deepEqual((await call(O, 'shufersal_view_cart')).cart, fixture.snapshots('A').cart);
+  const existingLink = await browse(SHUFERSAL_CONNECT_PATH, { headers: { cookie: oBrowser } });
+  assert.equal(existingLink.headers.get('location'), '/account');
+  const beforeStale = local(A);
+  assert.equal((await form(freshBrowser, freshPage, 'connect-first-shufersal', {})).headers.get('location'), '/account');
+  assert.deepEqual(local(A), beforeStale);
+  assert.deepEqual((await call(O, 'list_store_accounts')).selections, [{ store, storeAccountId: A }]);
+  const mixed = await call(O, 'compare_basket', { stores: [store, 'rami-levy'], items: [{ query: 'חלב 3%' }] });
+  assert.equal(mixed.stores[store].ok, true);
+  assert.ok(mixed.items[0].offers[store]);
+  assert.equal(mixed.accountStatuses['rami-levy'].code, STATUS.selfServiceUnavailable);
+  db.prepare("INSERT INTO store_access VALUES (?,?,'viewer','fixture')").run(stage.rami.id, first.userId);
+  const withRami = await page(oBrowser);
+  assert.equal(withRami.match(/<h3>Rami Levy<\/h3>/g)?.length, 1);
+  assert.doesNotMatch(withRami, /Rami Levy self-service connection is unavailable/);
+  clock = Date.parse(local(A).expires_at) - EXPIRY_WARNING_MS - 1000;
+  const both = await status(O);
+  assert.deepEqual(Object.values(both.stores).map(status => status.code), [STATUS.connected, STATUS.connected]);
+  assert.deepEqual(both.warnings, []);
+  fixture.statusMode('A', 'reset');
+  const partial = await status(O);
+  assert.equal(partial.stores[store].code, STATUS.unavailable);
+  assert.equal(partial.stores['rami-levy'].code, STATUS.connected);
+  fixture.statusMode('A', 'ok');
+  clock = Date.now();
+  db.prepare('DELETE FROM store_access WHERE store_account_id = ? AND user_id = ?').run(stage.rami.id, first.userId);
+  const B = await connect(sBrowser, 'B');
   const { client: family } = await mcp('owner');
   assert.ok((await family.listTools()).tools.some(tool => tool.name === 'shufersal_view_cart'));
   assert.equal((await call(O, 'server_info')).commit, BUILD.commit);
@@ -115,6 +206,10 @@ test('connection status follows the exact selection, Pi clock, session and brows
   const bExpiry = Date.parse(local(B).expires_at);
   assert.notEqual(aExpiry, bExpiry);
   const proof = { kind: 'store-account-status', version: FULL_VERSION, commit: BUILD.commit, boundary: [], expiry: [], cases: {}, carts };
+  proof.cases.firstConnection = { missing: Object.values(beforeConnect.stores).map(status => status.code), scoped: true,
+    missingRami: mixed.accountStatuses['rami-levy'].code, missingShufersal: ramiOnly.accountStatuses[store].code,
+    both: Object.values(both.stores).map(status => status.code), partial: Object.values(partial.stores).map(status => status.code), autoSelected: true,
+    ownCart: true, ramiCard: { missing: 'unavailable-without-link', granted: 'normal-card-only' }, ...(firstMobile && { mobile: firstMobile }) };
 
   for (const [offset, expected] of [[-1000, STATUS.connected], [0, STATUS.expiring], [1000, STATUS.expiring]]) {
     clock = aExpiry - EXPIRY_WARNING_MS + offset;
@@ -124,7 +219,7 @@ test('connection status follows the exact selection, Pi clock, session and brows
     assert.equal(answer.stores[store].loggedIn, true);
     assert.equal(answer.stores[store].code, expected);
     assert.equal(answer.warnings.length, expected === STATUS.connected ? 0 : 1);
-    const search = await call(O, 'search_all_stores', { query: 'חלב 3%' });
+    const search = await call(O, 'search_all_stores', { stores: [store], query: 'חלב 3%' });
     assert.equal(search.stores[store].ok, true);
     assert.equal(search.accountStatuses[store].code, expected);
     assert.equal(search.accountStatuses[store].storeAccountId, A);
@@ -272,6 +367,8 @@ test('connection status follows the exact selection, Pi clock, session and brows
   assert.equal(fixture.snapshots('legacy').logins, 0);
   const familyStatus = (await status(family)).stores[store];
   assert.equal(familyStatus.state, 'ok', JSON.stringify(familyStatus));
+  const { client: familyMember } = await mcp('member');
+  assert.deepEqual((await call(familyMember, 'shufersal_view_cart')).cart, fixture.snapshots('legacy').cart);
   assert.equal(fixture.snapshots('legacy').logins, 1);
   assert.deepEqual(fixture.snapshots('A').cart, carts.A);
   assert.deepEqual(fixture.snapshots('B').cart, carts.B);

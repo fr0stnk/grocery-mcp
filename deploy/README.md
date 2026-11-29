@@ -168,6 +168,8 @@ Start from the [paired store account routing setup](#store-account-routing) and 
 
 ### Selected account status links
 
+The personal Shufersal pilot uses the same HTTPS origin for first-connection links. Route `/account/connect/shufersal` and `/account/login` to Sentinel under the existing `/account/` location. The credential form still posts to the separate Pi endpoint. [Shufersal pilot routing](#personal-shufersal-pilot)
+
 Use matching Pi and Sentinel images and set `GROCERY_PERSONAL_ACCOUNT_ORIGIN` to the same HTTPS origin for the Sentinel peer and the personal account service. The peer uses that origin for `account_status` actions. The account service handles `/account/store/<store_account_id>` under the existing `/account/` proxy route and restores the requested path after its existing OIDC callback. Pi checks session state and expiry from its local account data over the private peer. For a paired rollback, restore the previous image pins on both hosts. This stage uses the existing schema. [Status codes and isolated acceptance](../server/README.md#selected-account-status)
 
 ### Sentinel backup and restore
