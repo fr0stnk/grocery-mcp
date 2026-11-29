@@ -8,5 +8,6 @@ services:
       GROCERY_SENTINEL_PEER_PORT: ${GROCERY_SENTINEL_PEER_PORT:?Set the private Sentinel peer port}
       GROCERY_PEER_TLS_DIR: /run/grocery-peer
       GROCERY_SENTINEL_BACKEND: ${GROCERY_SENTINEL_BACKEND:-0}
+      GROCERY_SENTINEL_LEGACY_OWNER: ${GROCERY_SENTINEL_LEGACY_OWNER:-0}
     volumes:
       - ${GROCERY_PEER_CERT_DIR:?Set the Pi certificate directory}:/run/grocery-peer:ro

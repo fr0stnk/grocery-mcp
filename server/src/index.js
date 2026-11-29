@@ -56,6 +56,10 @@ const oauth = oauthConfig(process.env);
 const peer = readPeerConfig(process.env, 'pi');
 const routeSentinel = process.env.GROCERY_SENTINEL_BACKEND === '1';
 if (routeSentinel && (!peer || !oauth || !httpListen)) throw new Error('The Sentinel backend requires the signed-in HTTP entry point and a private peer');
+const preserveLegacyOwner = process.env.GROCERY_SENTINEL_LEGACY_OWNER === '1';
+if (preserveLegacyOwner && (!routeSentinel || httpListen.host !== '127.0.0.1')) {
+  throw new Error('The legacy owner relay requires the Sentinel backend and IPv4 loopback');
+}
 const requestSentinel = routeSentinel ? createPeerClient(peer) : null;
 const requestSentinelAccount = routeSentinel ? createPeerClient({ ...peer, timeoutMs: 8000 }) : null;
 const historyOff = routeSentinel || /^(0|false|no|off)$/i.test(process.env.GROCERY_PRICE_HISTORY ?? '');
@@ -201,9 +205,15 @@ if (peer) {
   await startPeer(peer, createPiPeerDispatcher({ db: people.db, stores, members, cartJournal, delivery, monitor, history, readOnly }));
 }
 if (httpListen) {
-  await startHttpServer({ ...httpListen, makeServer: () => createGroceryServer(stores, {
+  const makeLoopbackServer = preserveLegacyOwner
+    ? () => createSentinelRelay({ userId: people.ownerId, role: 'owner', readOnly }, requestSentinel)
+    : () => createGroceryServer(stores, {
     readOnly, log, preferences, monitor, history, audit, delivery, cartJournal, userId: people?.ownerId,
-  }), log, unavailable: routeSentinel ? 'This MCP ingress requires a trusted user binding for Sentinel.' : null });
+    });
+  await startHttpServer({
+    ...httpListen, makeServer: makeLoopbackServer, log,
+    unavailable: routeSentinel && !preserveLegacyOwner ? 'This MCP ingress requires a trusted user binding for Sentinel.' : null,
+  });
   if (oauth && !people) log('sign-in is configured but the database is unavailable, so the public listener is not started');
   else if (oauth) {
     const verify = createTokenVerifier({ issuer: oauth.issuer, audience: oauth.audience });
