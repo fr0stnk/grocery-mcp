@@ -144,6 +144,14 @@ docker compose -p grocery-account-pilot --env-file /path/to/pilot.env \
 
 The [local stand](../server/README.md#personal-account-stand) starts its own TLS listener and fixture issuer. Use it to verify the flow with synthetic users before configuring a hosted pilot.
 
+### Store account routing
+
+Start with the [isolated routing stand](../server/README.md#store-account-routing-stand). For a paired test deployment, pin both Grocery images to the same SHA and enable `GROCERY_STORE_ACCOUNT_ROUTING=1` in both peer overlays. Use separate test ports and volumes. Pi runs with `GROCERY_SENTINEL_BACKEND=1`, the central write guard and its own master key. If you are testing invited MCP users, give Sentinel the same invitation list and issuer as the personal account service. A browser-created profile retains its verified binding and starts with zero grants.
+
+Sentinel stores one choice per user and store, and remains the source of grants. Pi confirms the exact binding before using its local session. Per-account state is under `<Pi grocery.db path>.store-accounts/`. `GROCERY_ACCOUNT_ADAPTER_LIMIT` on Pi accepts 1–4 additional idle or active adapters, with a default of 2. Existing adapters are outside that pool. Keep the per-account directory with the Pi data volume. Sentinel's SQLite backup includes user selections. Store sessions, working files, carts and execution journals are stored on Pi.
+
+Take consistent snapshots of both databases before changing images. Migration 4 adds selections and routed journal attribution while preserving the existing Pi guard. Keep the [single-host deploy gate](#hold-single-host-deployments-during-cutover) on hold. For a rollback to a schema-3 image, drain the route and restore a compatible pre-upgrade snapshot or rehearse transferring later changes to a schema-3 database before restoring the prior paired images. Verify the Pi guard, the legacy owner path and the central data before restoring access. A v3 image cannot use an in-place v4 database with the existing guard.
+
 ### Sentinel backup and restore
 
 The backup container uses the [SQLite Online Backup API](https://sqlite.org/backup.html) against the running WAL database. Plaintext snapshot files are transient in the container's tmpfs. Each snapshot passes SQLite integrity and foreign-key checks and leaves the container as AES-256-GCM ciphertext plus a SHA-256 file. The destination stores both together. Retention applies to completed archive pairs. Use a dedicated remote directory and a single timer per directory.

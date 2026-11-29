@@ -138,9 +138,9 @@ function withAccountWarnings(name, result, monitor) {
   return warnings.length ? { ...result, accountWarnings: warnings } : result;
 }
 
-export function createGroceryServer(stores, {
+export function createGroceryToolHandlers(stores, {
   readOnly = false, log = () => {}, preferences = null, monitor = new AccountMonitor(), history = null, audit = () => {}, delivery = null,
-  cartJournal = null, userId = null, cartExecutor = executeRamiCart, catalogOnly = false, remoteCart = null,
+  cartJournal = null, userId = null, cartExecutor = executeRamiCart, catalogOnly = false, remoteCart = null, toolsChanged = async () => {},
 } = {}) {
   const record = (entry) => {
     try {
@@ -149,10 +149,6 @@ export function createGroceryServer(stores, {
       log(`audit not recorded: ${error.message}`);
     }
   };
-  const server = new Server(
-    { name: 'grocery-mcp', version: FULL_VERSION },
-    { capabilities: { tools: { listChanged: true } }, instructions: buildInstructions(stores, { readOnly, catalogOnly, remoteCart }) },
-  );
 
   const runCart = (store, operation, key, args, run) => {
     if (!cartJournal || !store?.storeAccountId) throw cartJournalUnavailable();
@@ -176,16 +172,15 @@ export function createGroceryServer(stores, {
     const missing = stores.filter((s) => !s.tools && s.client);
     if (!missing.length) return;
     await Promise.allSettled(missing.map((s) => s.listTools()));
-    await server.sendToolListChanged().catch(() => {});
+    await toolsChanged().catch(() => {});
   }
 
   const tools = ownTools(stores, preferences, monitor, { readOnly, history, delivery, catalogOnly, remoteCart });
-  server.setRequestHandler(ListToolsRequestSchema, async () => ({
+  const list = async () => ({
     tools: [...[...tools.values()].map((t) => t.tool), ...[...forwardedTools(stores, { readOnly }).values()].map((r) => r.listed)],
-  }));
+  });
 
-  server.setRequestHandler(CallToolRequestSchema, async (request) => {
-    const { name, arguments: args = {} } = request.params;
+  const call = async ({ name, arguments: args = {} }) => {
     const own = tools.get(name);
     if (own) {
       const started = Date.now();
@@ -240,7 +235,17 @@ export function createGroceryServer(stores, {
       if (mutation || error.code === 'INVALID_ARGUMENT') return cartErrorResult(error);
       return { isError: true, content: [{ type: 'text', text: `${route.store.label}: ${error.message}` }] };
     }
-  });
+  };
+  return { list, call };
+}
 
+export function createGroceryServer(stores, options = {}) {
+  const server = new Server(
+    { name: 'grocery-mcp', version: FULL_VERSION },
+    { capabilities: { tools: { listChanged: true } }, instructions: buildInstructions(stores, options) },
+  );
+  const handlers = createGroceryToolHandlers(stores, { ...options, toolsChanged: () => server.sendToolListChanged() });
+  server.setRequestHandler(ListToolsRequestSchema, handlers.list);
+  server.setRequestHandler(CallToolRequestSchema, request => handlers.call(request.params));
   return server;
 }

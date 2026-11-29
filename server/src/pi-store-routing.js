@@ -1,0 +1,93 @@
+import { ACCOUNT_TOOL } from './accounts.js';
+import { createGroceryToolHandlers, forwardedTools } from './app.js';
+import { MAX_QUERY } from './catalog-rpc.js';
+import { ROLES } from './db/identities.js';
+import { ADD_BASKET_TOOL } from './order.js';
+import { searchStore } from './search.js';
+import { checkBinding, checkExpectedAccount, isRecord, requireRoutingVersion, routeError, routedRead, routingErrors,
+  STORE_ROUTING_VERSION, validAccountId } from './store-routing-contract.js';
+
+const invalid = () => routeError('INVALID_ARGUMENT');
+
+function authorizedScope(request, readOnly) {
+  const { principal, bindings: scope } = request;
+  if (!isRecord(principal) || !validAccountId(principal.userId) || !ROLES.includes(principal.role) ||
+      !Array.isArray(scope) || scope.length > 2) throw invalid();
+  const accounts = scope.map(row => {
+    const binding = checkBinding(row);
+    if (typeof row.write !== 'boolean' || typeof row.explicit !== 'boolean') throw invalid();
+    return { ...binding, explicit: row.explicit, write: row.write && !readOnly && principal.role !== 'viewer' && principal.readOnly !== true };
+  });
+  if (new Set(accounts.map(a => a.store)).size !== accounts.length || new Set(accounts.map(a => a.id)).size !== accounts.length) throw invalid();
+  return accounts;
+}
+
+async function ready(store, id) {
+  try {
+    if (!store.client || !store.tools?.length) await store.listTools();
+    if (!store.tools?.length) throw new Error('catalog unavailable');
+  } catch {
+    throw routeError('ACCOUNT_UNAVAILABLE', id);
+  }
+}
+
+function exposed(store, binding) {
+  const tools = [...forwardedTools([store], { readOnly: !binding.write }).values()].map(route => route.listed);
+  if (binding.write) tools.push(ADD_BASKET_TOOL);
+  return tools;
+}
+
+export function createPiStoreRouter({ bindings, readOnly = false, cartExecutor, history }) {
+  async function describe(binding) {
+    try {
+      return await bindings.use(binding, async ({ store, legacy }) => {
+        try { await ready(store, binding.id); } catch (error) {
+          if (legacy) return { binding, error: error.code, catalog: true };
+          throw error;
+        }
+        return { binding, tools: exposed(store, binding) };
+      });
+    } catch (error) {
+      return { binding, error: Object.hasOwn(routingErrors, error.code) ? error.code : 'ACCOUNT_UNAVAILABLE' };
+    }
+  }
+
+  return async request => {
+    if (!isRecord(request)) throw invalid();
+    requireRoutingVersion(request.routingVersion, request.accountId ?? request.binding?.id);
+    if (request.op === 'account_bindings') return { routingVersion: STORE_ROUTING_VERSION, legacy: bindings.legacy };
+    if (request.op === 'bind_account') return { routingVersion: STORE_ROUTING_VERSION, ...await bindings.bind(request.binding) };
+    const scope = authorizedScope(request, readOnly);
+    if (request.op === 'list') return { routingVersion: STORE_ROUTING_VERSION, accounts: await Promise.all(scope.map(describe)) };
+    if (!validAccountId(request.accountId)) throw invalid();
+    const binding = scope.find(a => a.id === request.accountId);
+    if (!binding || (request.store !== undefined && request.store !== binding.store)) throw routeError('FORBIDDEN', request.accountId);
+
+    if (request.op === 'lookup' || request.op === 'delivery') {
+      if (request.op === 'lookup' && (typeof request.query !== 'string' || !request.query.trim() || request.query.length > MAX_QUERY)) throw invalid();
+      return bindings.use(binding, async ({ store, delivery, legacy }) => {
+        if (!legacy) await ready(store, binding.id);
+        return request.op === 'delivery' ? delivery(store.id) : (await searchStore(store, request.query)).value;
+      });
+    }
+    const { params } = request;
+    if (request.op !== 'call' || !isRecord(params) || typeof params.name !== 'string' || !isRecord(params.arguments ?? {})) throw invalid();
+    const args = params.arguments ?? {};
+    if (params.name === ADD_BASKET_TOOL.name && args.store !== binding.store) throw routeError('FORBIDDEN', binding.id);
+    const status = params.name === ACCOUNT_TOOL.name;
+    const writes = !status && !routedRead(binding.store, params.name);
+    if (writes && !binding.write) throw routeError('FORBIDDEN', binding.id);
+    checkExpectedAccount(binding, request.expectedAccountId, writes && binding.explicit);
+
+    return bindings.use(binding, async ({ store, cartJournal, delivery, monitor }) => {
+      await ready(store, binding.id);
+      const tool = exposed(store, binding).find(entry => entry.name === params.name);
+      if (!status && (!tool || (tool.annotations?.readOnlyHint !== true && !binding.write))) throw routeError('FORBIDDEN', binding.id);
+      if (tool && tool.annotations?.readOnlyHint !== true) checkExpectedAccount(binding, request.expectedAccountId, binding.explicit);
+      const handlers = createGroceryToolHandlers([store], {
+        readOnly: !binding.write, userId: request.principal.userId, cartJournal, cartExecutor, delivery, monitor, history,
+      });
+      return handlers.call({ ...params, arguments: args });
+    });
+  };
+}

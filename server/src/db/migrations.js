@@ -4,6 +4,13 @@
  * by the app), TEXT ISO-8601 timestamps, REAL amounts, INTEGER 0/1 flags (a
  * BOOLEAN in PostgreSQL), and encrypted values as TEXT envelopes (see vault.js).
  */
+export const STORE_SELECTION_GUARDS = ['INSERT', 'UPDATE', 'DELETE'].map(operation => {
+  const name = `grocery_store_selection_guard_${operation.toLowerCase()}`;
+  return { name, sql: `CREATE TRIGGER ${name} BEFORE ${operation} ON store_account_selections
+    WHEN EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'trigger' AND name = 'grocery_central_guard_users_insert')
+    BEGIN SELECT RAISE(ABORT, 'GROCERY_CENTRAL_WRITES_LOCKED'); END` };
+});
+
 export const MIGRATIONS = [
   {
     version: 1,
@@ -153,6 +160,20 @@ export const MIGRATIONS = [
       ALTER TABLE cart_syncs ADD COLUMN status TEXT NOT NULL DEFAULT 'legacy'
         CHECK (status IN ('legacy', 'in_progress', 'completed', 'partial', 'no_write', 'unknown'));
       CREATE UNIQUE INDEX cart_syncs_active_account ON cart_syncs (store_account_id) WHERE status = 'in_progress';
+    `,
+  },
+  {
+    version: 4,
+    name: 'store account selection and routed cart actors',
+    sql: `
+      CREATE TABLE store_account_selections (
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        store TEXT NOT NULL CHECK (store IN ('shufersal', 'rami-levy')),
+        store_account_id TEXT NOT NULL,
+        PRIMARY KEY (user_id, store)
+      );
+      ${STORE_SELECTION_GUARDS.map(({ sql }) => sql + ';').join('\n')}
+      ALTER TABLE cart_syncs ADD COLUMN actor_user_id TEXT;
     `,
   },
 ];

@@ -52,9 +52,12 @@ export function recordSearchesWith(record) {
   recorder = record;
 }
 
+export const storeSearchPrefix = store => `${store.id}|${store.cacheKey ?? ''}|`;
+
 export async function searchStore(store, query, { timeoutMs = 45_000, cache = searchCache } = {}) {
+  if (store.searchProblem) throw store.searchProblem;
   store.limiter ??= createLimiter(PER_STORE_CONCURRENCY);
-  const key = `${store.id}|${store.cacheKey ?? ''}|${query}`;
+  const key = storeSearchPrefix(store) + query;
   return cache.get(key, async () => {
     const items = await store.limiter(() => fetchStore(store, query, timeoutMs));
     if (recorder) Promise.resolve().then(() => recorder(items)).catch((error) => process.stderr.write(`[grocery] price history not recorded: ${error.message}\n`));
@@ -91,6 +94,11 @@ export function storeStatus(hit, count) {
   };
 }
 
+export function storeSearchError(error) {
+  return { error: error instanceof Error ? error.message : String(error),
+    ...(error?.storeAccountId && { code: error.code, storeAccountId: error.storeAccountId }) };
+}
+
 export function selectStores(stores, wantedIds) {
   const wanted = Array.isArray(wantedIds) && wantedIds.length ? new Set(wantedIds) : null;
   const selected = wanted ? stores.filter((s) => wanted.has(s.id)) : stores;
@@ -117,8 +125,7 @@ export async function searchAllStores(stores, args = {}, { timeoutMs = 45_000, c
       status[store.id] = { ...storeStatus(hit, items.length), ...(hidden ? { unrelatedHidden: hidden } : {}), ...(retriedAs ? { retriedAs } : {}), ...(relevance ? { relevance } : {}) };
       results.push(...items);
     } else {
-      const reason = outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason);
-      status[store.id] = { ok: false, error: reason };
+      status[store.id] = { ok: false, ...storeSearchError(outcome.reason) };
     }
   });
   // Array.prototype.sort is stable, so equal ranks keep the stores' order.

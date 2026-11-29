@@ -15,6 +15,7 @@ import { PRICE_HISTORY_TOOL } from './history.js';
 import { StoreError } from './normalize.js';
 import { ADD_BASKET_TOOL } from './order.js';
 import { searchStore } from './search.js';
+import { createSentinelStoreRouter } from './sentinel-store-routing.js';
 import { FULL_VERSION } from './version.js';
 
 const localNames = new Set(['server_info', PRICE_HISTORY_TOOL.name, 'list_preferences', 'save_preference', 'remove_preference']);
@@ -125,13 +126,15 @@ function catalogStores(scope, send, connected) {
   }));
 }
 
-export function createSentinelPeerDispatcher({ db, history, requestPi }) {
+export function createSentinelPeerDispatcher({ db, history, requestPi, accountRouting = false }) {
+  const routed = accountRouting ? createSentinelStoreRouter({ db, history, requestPi }) : null;
   return async request => {
     if (!plain(request)) throw invalid();
     const { principal } = request;
     actor(db, principal);
     if (request.op !== 'call' && request.op !== 'list') throw invalid();
     const params = request.op === 'call' ? requestParams(request) : null;
+    if (routed) return routed(principal, params);
     const localScope = scopeFor(db, principal);
     const send = accountPort(requestPi, principal, localScope);
     const here = params && localNames.has(params.name);

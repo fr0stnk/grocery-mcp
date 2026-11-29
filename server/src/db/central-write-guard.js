@@ -2,6 +2,7 @@ import { statSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import { transaction } from './database.js';
+import { STORE_SELECTION_GUARDS } from './migrations.js';
 
 const prefix = 'grocery_central_guard_';
 const centralTables = ['users', 'identities', 'store_access', 'preferences', 'addresses', 'prices', 'audit_log'];
@@ -11,7 +12,11 @@ const identifier = name => '"' + name.replaceAll('"', '""') + '"';
 
 function rules(db) {
   const versions = db.prepare('SELECT version FROM schema_migrations ORDER BY version').all().map(row => row.version);
-  if (versions.join(',') !== '1,2,3') throw new Error('The central write guard requires Grocery schema migrations 1 through 3');
+  if (!['1,2,3', '1,2,3,4'].includes(versions.join(','))) throw new Error('The central write guard requires Grocery schema migrations 1 through 3 or 4');
+  if (versions.includes(4)) {
+    const lookup = db.prepare("SELECT sql FROM sqlite_schema WHERE type = 'trigger' AND name = ?");
+    if (STORE_SELECTION_GUARDS.some(({ name, sql }) => lookup.get(name)?.sql !== sql)) throw new Error('The store selection write guard is incomplete');
+  }
 
   const columns = db.prepare("PRAGMA table_info('store_accounts')").all().map(row => row.name);
   const storeIdentity = columns.filter(column => !storeLocalFields.has(column));

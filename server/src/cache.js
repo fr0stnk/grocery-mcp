@@ -40,7 +40,7 @@ export class SearchCache {
       if (value?.kept) return { value: value.kept.value, fetchedAt: new Date(value.kept.at).toISOString(), cached: true, stale: true, error: value.error };
       return { value, fetchedAt: new Date(this.entries.get(key)?.at ?? this.now()).toISOString(), cached: false };
     } catch (error) {
-      if (entry && this.now() - entry.at < this.staleMs) {
+      if (!error?.storeAccountId && entry && this.now() - entry.at < this.staleMs) {
         return { value: entry.value, fetchedAt: new Date(entry.at).toISOString(), cached: true, stale: true, error: error.message };
       }
       throw error;
@@ -52,8 +52,9 @@ export class SearchCache {
   }
 
   /** The first item, in any fresh cached result list, that satisfies `match`. */
-  findFresh(match) {
-    for (const entry of this.entries.values()) {
+  findFresh(match, prefix) {
+    for (const [key, entry] of this.entries) {
+      if (!key.startsWith(prefix)) continue;
       if (this.now() - entry.at >= this.#ttlOf(entry.value) || !Array.isArray(entry.value)) continue;
       const found = entry.value.find(match);
       if (found) return { item: found, fetchedAt: new Date(entry.at).toISOString() };

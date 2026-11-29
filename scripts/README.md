@@ -22,6 +22,8 @@ During cutover the Pi service requires its guard and Sentinel requires a writabl
 
 The personal account pilot has a separate local HTTPS stand and acceptance command under `server/`. Both use a test OIDC issuer and disposable Sentinel and Pi databases. [Run the personal account stand](../server/README.md#personal-account-stand)
 
+The store account routing stand uses the same test issuer and starts both private peers. Run `npm run test:store-routing` from `server/` to verify selection, account-specific prices, keyed replays, guard migration and restoration of the two fixture carts. [Run the routing stand](../server/README.md#store-account-routing-stand)
+
 ## `set_rami_levy_tokens.py`
 
 On a server with the account page (`GROCERY_ACCOUNT_HTTP`), paste the same **Copy as cURL** there instead. The login is then kept encrypted in the database and takes priority over `.env`.
@@ -146,5 +148,7 @@ On any failure it restores the backups and the previous commit and restarts the 
 The backup job uses Sentinel's SQLite data volume. With the optional cart route enabled, the Rami Levy cart and its sync journal live on Pi. See the [two-host deployment guide](../deploy/README.md#private-sentinel-and-pi-deployment).
 
 For an authenticated cutover rehearsal, assign the candidate its own SQLite volume and backup project. The store executor, credentials and cart journal on Pi stay outside the Sentinel archive. See the [cutover backend setup](../deploy/README.md#authenticated-cutover-backend).
+
+With store account routing enabled, preserve the Pi account directories alongside the guarded Pi database. Sentinel's archive retains selections. Take paired snapshots before moving to schema 4 so the [schema-3 rollback](../deploy/README.md#store-account-routing) has compatible inputs.
 
 `sentinel-backup.sh backup` takes an online snapshot with the Sentinel CI image, sends an authenticated AES-256-GCM archive and its SHA-256 file to private SFTP, and keeps the newest configured number of archives in each location. The script uses a dedicated SSH configuration and strict host-key checking. `sentinel-backup.sh restore ARCHIVE` downloads both files, checks the hash, authentication and SQLite integrity, and installs the database only if the destination has no database. The [deployment guide](../deploy/README.md#sentinel-backup-and-restore) has the timer, paths and restore procedure.

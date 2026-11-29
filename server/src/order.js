@@ -1,6 +1,6 @@
 import { StoreError } from './normalize.js';
 import { packsFor } from './basket.js';
-import { searchCache, searchStore } from './search.js';
+import { searchCache, searchStore, storeSearchPrefix } from './search.js';
 import { KEY_SCHEMA, requestKey } from './cart-args.js';
 
 const MAX_ITEMS = 60;
@@ -76,7 +76,7 @@ const reject = (it, code, message) => ({ productId: it.productId, quantity: it.q
 /** The product as the server last saw it: fresh search results first, then a live search by its code. */
 async function lookup(store, productId, cache) {
   const same = (x) => x.store === store.id && x.productId.toUpperCase() === productId.toUpperCase();
-  const cached = cache.findFresh(same);
+  const cached = cache.findFresh(same, storeSearchPrefix(store));
   if (cached) return cached.item;
   const digits = /^P_(\d+)/i.exec(productId)?.[1];
   if (store.id !== 'shufersal' || !digits) return null;

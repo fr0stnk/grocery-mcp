@@ -210,7 +210,7 @@ test('personal account acceptance with an HTTPS OIDC issuer and separate Sentine
     assert.deepEqual(grants(), baselineGrants);
     assert.deepEqual(centralWriteStatus(pi), { locked: true });
     assert.equal(pi.prepare('SELECT email FROM users WHERE id=?').get(stand.owner.id).email, personas.owner[1]);
-    assert.deepEqual(pi.prepare('SELECT version FROM schema_migrations ORDER BY version').all().map(row => row.version), [1, 2, 3]);
+    assert.deepEqual(pi.prepare('SELECT version FROM schema_migrations ORDER BY version').all().map(row => row.version), [1, 2, 3, 4]);
     await assert.rejects(startPersonalAccount({ ...stand.env, GROCERY_DATABASE_FILE: stand.piFile }, { fetcher: stand.fetcher }), /writable central data on Sentinel/);
   });
 

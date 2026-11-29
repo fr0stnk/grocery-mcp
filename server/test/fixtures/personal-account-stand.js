@@ -60,6 +60,15 @@ function fixtureIssuer(tls) {
   const tokens = new Map();
   const calls = { token: 0, userinfo: 0 };
   const base = () => `https://localhost:${server.address().port}`;
+  const jwt = (claims, badSignature = false) => {
+    const parts = [{ alg: 'RS256', kid: 'fixture' }, claims].map(value => Buffer.from(JSON.stringify(value)).toString('base64url'));
+    const input = parts.join('.');
+    return `${input}.${sign('sha256', Buffer.from(badSignature ? input + '.' : input), privateKey).toString('base64url')}`;
+  };
+  const mcpToken = who => {
+    const [sub, email] = personas[who];
+    return jwt({ iss: base(), sub, email, email_verified: true, aud: 'grocery-mcp-fixture', exp: Math.floor(Date.now() / 1000) + 300 });
+  };
   const server = https.createServer(tls, async (req, res) => {
     const url = new URL(req.url, base());
     const json = (value, status = 200) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(value)); };
@@ -114,12 +123,9 @@ function fixtureIssuer(tls) {
       if (variant === 'azp') claims.azp = 'another-fixture-client';
       if (variant === 'nonce') claims.nonce = 'unrelated-fixture-nonce';
       if (variant === 'issuer') claims.iss = 'https://another-issuer.example.test';
-      const jwtParts = [{ alg: 'RS256', kid: 'fixture' }, claims].map(value => Buffer.from(JSON.stringify(value)).toString('base64url'));
-      const signingInput = jwtParts.join('.');
-      const signature = sign('sha256', Buffer.from(variant === 'signature' ? signingInput + '.' : signingInput), privateKey).toString('base64url');
       const access = randomUUID();
       tokens.set(access, { sub: variant === 'userinfo-subject' ? 'other-fixture-subject' : sub, email, email_verified: variant !== 'unverified' });
-      return json({ id_token: `${signingInput}.${signature}`, access_token: access, token_type: 'Bearer' });
+      return json({ id_token: jwt(claims, variant === 'signature'), access_token: access, token_type: 'Bearer' });
     }
     if (url.pathname === '/userinfo') {
       calls.userinfo++;
@@ -128,7 +134,7 @@ function fixtureIssuer(tls) {
     }
     return json({ error: 'not_found' }, 404);
   });
-  return { server, calls, base };
+  return { server, calls, base, mcpToken };
 }
 
 export async function personalAccountStand({ now = Date.now } = {}) {
@@ -208,7 +214,7 @@ export async function personalAccountStand({ now = Date.now } = {}) {
       servers.push(account);
     };
     await start();
-    return { ca, origin, issuer, fetcher, env, db, pi, piFile, owner, ownerInfo, member, calls: provider.calls, signInLegacy,
+    return { ca, origin, issuer, fetcher, env, db, pi, piFile, owner, ownerInfo, member, calls: provider.calls, mcpToken: provider.mcpToken, signInLegacy,
       legacyUrl: `http://127.0.0.1:${legacy.address().port}/account`, close,
       get privateUrl() { return `http://127.0.0.1:${account.address().port}/account`; },
       async restart() { await closeServer(account); await start(); },

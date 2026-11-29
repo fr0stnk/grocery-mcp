@@ -1,6 +1,6 @@
 import { bestCandidates, cleanQuery, matchedTerms, queryTerms, withoutPackaging } from './match.js';
 import { parseCount, parseSize, shufersalBarcode, StoreError } from './normalize.js';
-import { relevantOnly, relevantSearch, searchCache, searchStore, selectStores, singularQueries, storeStatus } from './search.js';
+import { relevantOnly, relevantSearch, searchCache, searchStore, selectStores, singularQueries, storeSearchError, storeStatus } from './search.js';
 
 const MAX_ITEMS = 40;
 const MAX_SOURCE_LINES = 80;
@@ -607,7 +607,7 @@ export async function compareBasket(stores, args = {}, { timeoutMs = 45_000, cac
         try {
           searches.set(`${store.id}|${q}`, { hit: await relevantHit(store, q, { timeoutMs, cache }) });
         } catch (error) {
-          searches.set(`${store.id}|${q}`, { error: error.message });
+          searches.set(`${store.id}|${q}`, storeSearchError(error));
         }
       }),
     ),
@@ -619,7 +619,7 @@ export async function compareBasket(stores, args = {}, { timeoutMs = 45_000, cac
     const failed = outcomes.filter((o) => o.error);
     const hits = outcomes.filter((o) => o.hit).map((o) => o.hit);
     if (!hits.length) {
-      status[store.id] = { ok: false, error: failed[0]?.error ?? 'no results' };
+      status[store.id] = { ok: false, ...(failed[0] ?? { error: 'no results' }) };
       continue;
     }
     const oldest = hits.reduce((a, b) => (a.fetchedAt < b.fetchedAt ? a : b));
@@ -645,7 +645,7 @@ export async function compareBasket(stores, args = {}, { timeoutMs = 45_000, cac
       try {
         searches.set(`${s.id}|${q}`, { hit: await relevantHit(s, q, { timeoutMs, cache }) });
       } catch (error) {
-        searches.set(`${s.id}|${q}`, { error: error.message });
+        searches.set(`${s.id}|${q}`, storeSearchError(error));
       }
     }),
   );

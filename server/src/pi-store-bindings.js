@@ -1,0 +1,200 @@
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { AccountMonitor, tokenExpiry } from './accounts.js';
+import { createStores } from './config.js';
+import { createCartJournal } from './db/cart-syncs.js';
+import { openDatabase, transaction } from './db/database.js';
+import { loadSession } from './db/sessions.js';
+import { createDelivery } from './delivery.js';
+import { jarExpiry, readCookieJar, writeCookieJar } from './shufersal-session.js';
+import { bindingOf, checkBinding, routeError } from './store-routing-contract.js';
+
+const digest = value => createHash('sha256').update(value).digest('hex');
+const activeStatuses = new Set(['connected', 'expiring']);
+const settings = ['SEARCH', 'ENTRY', 'DELIVERY_FEE', 'SERVICE_FEE', 'MINIMUM_ORDER', 'ORIGIN', 'CATALOG_URL'];
+
+export function storeAdapterLimit(env) {
+  const limit = Number(env.GROCERY_ACCOUNT_ADAPTER_LIMIT ?? 2);
+  if (!Number.isInteger(limit) || limit < 1 || limit > 4) throw new Error('GROCERY_ACCOUNT_ADAPTER_LIMIT must be between 1 and 4');
+  return limit;
+}
+
+const rowBinding = row => bindingOf({ id: row?.id, store: row?.store, ownerId: row?.owner_user_id });
+
+function verifiedRow(row, binding) {
+  if (!row || rowBinding(row).revision !== binding.revision) throw routeError('ACCOUNT_BINDING_MISMATCH', binding.id);
+  return row;
+}
+
+function checkSession(row, { legacy = false, now }) {
+  if (legacy && row.status !== 'disconnected') return;
+  if (!activeStatuses.has(row.status) || !row.session_enc || (row.expires_at && !(Date.parse(row.expires_at) > now))) {
+    throw routeError('ACCOUNT_RECONNECT_REQUIRED', row.id);
+  }
+}
+
+function accountSession(db, vault, binding, now) {
+  let session;
+  try { session = loadSession(db, vault, binding.id); } catch {
+    throw routeError('ACCOUNT_RECONNECT_REQUIRED', binding.id);
+  }
+  if (binding.store === 'rami-levy') {
+    const expiry = tokenExpiry(session?.ecomToken);
+    if (![session?.bearerToken, session?.ecomToken, session?.userAgent].every(value => typeof value === 'string' && value && value !== 'placeholder') ||
+        (expiry && !(expiry.getTime() > now))) throw routeError('ACCOUNT_RECONNECT_REQUIRED', binding.id);
+  } else {
+    if (!Array.isArray(session?.cookies) || !session.cookies.length ||
+        session.cookies.some(cookie => typeof cookie?.name !== 'string' || typeof cookie?.value !== 'string')) {
+      throw routeError('ACCOUNT_RECONNECT_REQUIRED', binding.id);
+    }
+    const expiry = jarExpiry(session);
+    if (expiry && !(Date.parse(expiry) > now)) throw routeError('ACCOUNT_RECONNECT_REQUIRED', binding.id);
+  }
+  return session;
+}
+
+function storeEnvironment(env, binding, folder, session, revision) {
+  const prefix = binding.store === 'shufersal' ? 'GROCERY_SHUFERSAL_' : 'GROCERY_RAMI_LEVY_';
+  const child = { HOME: folder, GROCERY_STORES: binding.store };
+  for (const suffix of settings) {
+    const name = prefix + suffix;
+    if (env[name] !== undefined) child[name] = env[name];
+  }
+  if (binding.store === 'rami-levy') {
+    return { ...child, RAMI_LEVY_BEARER_TOKEN: session.bearerToken, RAMI_LEVY_ECOM_TOKEN: session.ecomToken,
+      RAMI_LEVY_USER_AGENT: session.userAgent, RAMI_LEVY_DB_PATH: path.join(folder, 'cart.db'),
+      ...(typeof session.cookie === 'string' && { RAMI_LEVY_COOKIE: session.cookie }),
+      ...(typeof session.store === 'string' && { RAMI_LEVY_STORE: session.store }) };
+  }
+  const cookieFile = path.join(folder, 'cookies.json');
+  const marker = path.join(folder, 'cookie-revision');
+  if (!fs.existsSync(marker) || fs.readFileSync(marker, 'utf8') !== revision || !readCookieJar(cookieFile)) {
+    writeCookieJar(cookieFile, session);
+    fs.writeFileSync(marker, revision, { mode: 0o600 });
+  }
+  return { ...child, SHUFERSAL_COOKIE_FILE: cookieFile, SHUFERSAL_CHOICES_FILE: path.join(folder, 'choices.json'),
+    SHUFERSAL_USER_DATA_DIR: path.join(folder, 'browser') };
+}
+
+export function createPiStoreBindings({ db, file, stores, vault, env = process.env, cartJournal, delivery, monitor,
+  makeStores = createStores, makeDelivery = createDelivery, limit = storeAdapterLimit(env), now = Date.now }) {
+  const accountRow = (target, id) => target.prepare('SELECT * FROM store_accounts WHERE id = ?').get(id);
+  const legacy = new Map(stores.map(store => {
+    const binding = rowBinding(accountRow(db, store.storeAccountId));
+    if (binding.store !== store.id) throw routeError('ACCOUNT_BINDING_MISMATCH', binding.id);
+    return [binding.id, { binding, store }];
+  }));
+  const root = `${file}.store-accounts`;
+  const resident = new Map();
+  let queue = Promise.resolve();
+  const coordinate = fn => {
+    const result = queue.then(fn);
+    queue = result.catch(() => {});
+    return result;
+  };
+  const paths = id => {
+    const folder = path.join(root, digest(id));
+    return { folder, accountDb: path.join(folder, 'grocery.db') };
+  };
+  const retire = async entry => {
+    resident.delete(entry.id);
+    await entry.store.close();
+  };
+
+  async function bind(input) {
+    const binding = checkBinding(input);
+    const { id, store, ownerId } = binding;
+    if (legacy.has(id)) {
+      const row = verifiedRow(accountRow(db, id), binding);
+      return state(binding, row);
+    }
+    const { accountDb } = paths(id);
+    const account = await openDatabase(accountDb);
+    try {
+      const row = transaction(account, () => {
+        const existing = account.prepare('SELECT * FROM store_accounts').all();
+        if (existing.length) {
+          if (existing.length !== 1) throw routeError('ACCOUNT_BINDING_MISMATCH', id);
+          return verifiedRow(existing[0], binding);
+        }
+        const at = new Date(now()).toISOString();
+        account.prepare('INSERT INTO users (id, idp_sub, created_at) VALUES (?, ?, ?)').run(ownerId, 'execution:' + ownerId, at);
+        account.prepare(`INSERT INTO store_accounts (id, store, owner_user_id, status, created_at, updated_at)
+          VALUES (?, ?, ?, 'disconnected', ?, ?)`).run(id, store, ownerId, at, at);
+        return accountRow(account, id);
+      });
+      return state(binding, row, account);
+    } finally { account.close(); }
+  }
+
+  function state(binding, row, account) {
+    try {
+      checkSession(row, { legacy: !account, now: now() });
+      if (account) accountSession(account, vault, binding, now());
+      return { binding, state: 'ready' };
+    } catch {
+      return { binding, state: 'reconnect' };
+    }
+  }
+
+  async function borrow({ binding, folder, account }) {
+    return coordinate(async () => {
+      const row = verifiedRow(accountRow(account, binding.id), binding);
+      checkSession(row, { now: now() });
+      const revision = digest(row.session_enc);
+      let entry = resident.get(binding.id);
+      if (entry && entry.revision !== revision) {
+        if (entry.busy) throw routeError('ACCOUNT_UNAVAILABLE', binding.id);
+        await retire(entry);
+        entry = null;
+      }
+      if (entry) accountSession(account, vault, binding, now());
+      if (!entry) {
+        if (resident.size >= limit) {
+          const idle = [...resident.values()].find(candidate => !candidate.busy);
+          if (!idle) throw routeError('ACCOUNT_UNAVAILABLE', binding.id);
+          await retire(idle);
+        }
+        const current = verifiedRow(accountRow(account, binding.id), binding);
+        checkSession(current, { now: now() });
+        const currentRevision = digest(current.session_enc);
+        const session = accountSession(account, vault, binding, now());
+        const childEnv = storeEnvironment(env, binding, folder, session, currentRevision);
+        const [store] = makeStores(childEnv);
+        store.storeAccountId = binding.id;
+        store.cwd = folder;
+        store.cacheKey = `account:${binding.id}:${currentRevision}`;
+        entry = { id: binding.id, revision: currentRevision, busy: 0, store, monitor: new AccountMonitor({ env: childEnv }), delivery: makeDelivery(childEnv) };
+      }
+      resident.delete(binding.id);
+      resident.set(binding.id, entry);
+      entry.busy++;
+      return entry;
+    });
+  }
+
+  async function use(input, run) {
+    const binding = checkBinding(input);
+    const old = legacy.get(binding.id);
+    if (old) {
+      const row = verifiedRow(accountRow(db, binding.id), binding);
+      checkSession(row, { legacy: true, now: now() });
+      return run({ store: old.store, cartJournal, delivery, monitor, legacy: true });
+    }
+    const { folder, accountDb } = paths(binding.id);
+    if (!fs.existsSync(accountDb)) throw routeError('ACCOUNT_UNAVAILABLE', binding.id);
+    const account = await openDatabase(accountDb);
+    let entry;
+    try {
+      entry = await borrow({ binding, folder, account });
+      return await run({ ...entry, cartJournal: createCartJournal(account, accountDb) });
+    } finally {
+      if (entry) entry.busy--;
+      account.close();
+    }
+  }
+
+  return { bind, use, legacy: [...legacy.values()].map(entry => entry.binding), paths,
+    close: () => coordinate(() => Promise.all([...resident.values()].map(retire))) };
+}

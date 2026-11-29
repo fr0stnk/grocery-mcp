@@ -1,6 +1,4 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { X509Certificate } from 'node:crypto';
 import fs from 'node:fs/promises';
 import https from 'node:https';
 import os from 'node:os';
@@ -14,6 +12,7 @@ import { PriceHistory } from '../src/history.js';
 import { startHttpServer } from '../src/http.js';
 import { createPeerClient, readPeerConfig, startPeer } from '../src/peer.js';
 import { startSentinelPeer } from '../src/sentinel.js';
+import { credentials } from './fixtures/peer-tls.js';
 
 const host = '127.0.0.1';
 const text = value => ({ content: [{ type: 'text', text: JSON.stringify(value) }] });
@@ -32,21 +31,6 @@ async function folder(t) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'grocery-cutover-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
   return dir;
-}
-
-async function credentials(dir) {
-  const args = input => execFileSync('openssl', input, { cwd: dir, stdio: 'ignore' });
-  args(['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-days', '2', '-nodes', '-subj', '/CN=Grocery test CA', '-keyout', 'ca.key', '-out', 'ca.pem']);
-  await fs.writeFile(path.join(dir, 'extensions'), 'subjectAltName=IP:127.0.0.1\nextendedKeyUsage=serverAuth,clientAuth\n');
-  const ca = await fs.readFile(path.join(dir, 'ca.pem'));
-  const pair = {};
-  for (const name of ['pi', 'sentinel', 'other']) {
-    args(['req', '-new', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-nodes', '-subj', '/CN=' + name, '-keyout', name + '.key', '-out', name + '.csr']);
-    args(['x509', '-req', '-in', name + '.csr', '-CA', 'ca.pem', '-CAkey', 'ca.key', '-CAcreateserial', '-out', name + '.pem', '-days', '2', '-extfile', 'extensions']);
-    const cert = await fs.readFile(path.join(dir, name + '.pem'));
-    pair[name] = { ca, cert, key: await fs.readFile(path.join(dir, name + '.key')), fingerprint: new X509Certificate(cert).fingerprint256.replaceAll(':', '').toLowerCase() };
-  }
-  return pair;
 }
 
 test('mTLS peers verify CA, both service pins and peer address', async t => {

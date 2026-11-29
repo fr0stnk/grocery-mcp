@@ -1,6 +1,6 @@
 {
   "name": "grocery-mcp",
-  "version": "0.20.0",
+  "version": "0.21.0",
   "private": true,
   "description": "One MCP server for Rami Levy and Shufersal",
   "type": "module",
@@ -13,6 +13,7 @@
     "account:stand": "node test/fixtures/personal-account-stand.js",
     "test": "node --test test/*.test.js",
     "test:account": "node --test test/personal-account.test.js",
+    "test:store-routing": "node --test test/store-routing.test.js",
     "coverage": "node --test --experimental-test-coverage --test-coverage-exclude='test/**' --test-coverage-lines=95 --test-coverage-branches=80 --test-coverage-functions=85 test/*.test.js",
     "lint": "eslint ."
   },

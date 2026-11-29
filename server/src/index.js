@@ -24,6 +24,8 @@ import { jarExpiry, readCookieJar, writeCookieJar } from './shufersal-session.js
 import { StoreError } from './normalize.js';
 import { tokenExpiry } from './accounts.js';
 import { createPeerClient, readPeerConfig, startPeer } from './peer.js';
+import { createPiStoreBindings } from './pi-store-bindings.js';
+import { createPiStoreRouter } from './pi-store-routing.js';
 import { startAccountServer } from './web/account.js';
 import { PriceHistory, startTracker } from './history.js';
 import { recordSearchesWith, searchStore } from './search.js';
@@ -56,6 +58,8 @@ const oauth = oauthConfig(process.env);
 const peer = readPeerConfig(process.env, 'pi');
 const routeSentinel = process.env.GROCERY_SENTINEL_BACKEND === '1';
 if (routeSentinel && (!peer || !oauth || !httpListen)) throw new Error('The Sentinel backend requires the signed-in HTTP entry point and a private peer');
+const accountRouting = process.env.GROCERY_STORE_ACCOUNT_ROUTING === '1';
+if (accountRouting && !routeSentinel) throw new Error('Store account routing requires the Sentinel backend on Pi');
 const preserveLegacyOwner = process.env.GROCERY_SENTINEL_LEGACY_OWNER === '1';
 if (preserveLegacyOwner && (!routeSentinel || httpListen.host !== '127.0.0.1')) {
   throw new Error('The legacy owner relay requires the Sentinel backend and IPv4 loopback');
@@ -73,6 +77,7 @@ let audit = () => {};
 let auditFor = () => audit;
 let people = null;
 let cartJournal = null;
+let storeBindings = null;
 let guardedSource = false;
 try {
   const file = databaseFile();
@@ -97,6 +102,10 @@ try {
   }
   people = { db, ownerId: owner.id };
   const vault = createVault();
+  if (accountRouting) {
+    if (!vault.available) throw new Error('Store account routing on Pi requires a master key');
+    storeBindings = createPiStoreBindings({ db, file, stores, vault, cartJournal, delivery, monitor });
+  }
   log(`database ${file}: ${accounts.length} store accounts${vault.available ? `, master key v${vault.keyVersion}` : ', no master key yet (GROCERY_MASTER_KEY)'}`);
 
   // A store login saved on the account page replaces the one from .env for that
@@ -194,7 +203,7 @@ let shuttingDown = false;
 async function shutdown(code = 0) {
   if (shuttingDown) return;
   shuttingDown = true;
-  await Promise.allSettled(stores.map((s) => s.close()));
+  await Promise.allSettled([...stores.map((s) => s.close()), storeBindings?.close()]);
   process.exit(code);
 }
 process.on('SIGINT', () => void shutdown(130));
@@ -202,7 +211,9 @@ process.on('SIGTERM', () => void shutdown(143));
 
 if (peer) {
   if (!people || !cartJournal) throw new Error('The private Pi peer needs the cart journal database');
-  await startPeer(peer, createPiPeerDispatcher({ db: people.db, stores, members, cartJournal, delivery, monitor, history, readOnly }));
+  const dispatch = storeBindings ? createPiStoreRouter({ bindings: storeBindings, history, readOnly }) :
+    createPiPeerDispatcher({ db: people.db, stores, members, cartJournal, delivery, monitor, history, readOnly });
+  await startPeer(peer, dispatch);
 }
 if (httpListen) {
   const makeLoopbackServer = preserveLegacyOwner

@@ -14,6 +14,7 @@ const unknown = () => new StoreError('Rami Levy may have applied this change. In
 export function cartErrorResult(error) {
   return { isError: true, content: [{ type: 'text', text: JSON.stringify({ error: {
     code: error.code ?? 'INTERNAL_ERROR', message: error.message, retryable: Boolean(error.retryable),
+      ...(error.storeAccountId && { storeAccountId: error.storeAccountId }),
   } }) }] };
 }
 
@@ -111,8 +112,9 @@ export function createCartJournal(db, file) {
           WHERE store_account_id = ? AND status = 'in_progress'`).run(now(), accountId));
         const recovered = cached(find(accountId, key), hash);
         if (recovered) return recovered;
-        storage(() => db.prepare(`INSERT INTO cart_syncs (id, store_account_id, user_id, at, operation, idempotency_key, request_hash, result, status)
-          VALUES (?, ?, ?, ?, ?, ?, ?, '{}', 'in_progress')`).run(id, accountId, userId ?? null, now(), operation, key, hash));
+        storage(() => db.prepare(`INSERT INTO cart_syncs (id, store_account_id, user_id, actor_user_id, at, operation, idempotency_key, request_hash, result, status)
+          VALUES (?, ?, (SELECT id FROM users WHERE id = ?), ?, ?, ?, ?, ?, '{}', 'in_progress')`)
+          .run(id, accountId, userId ?? null, userId ?? null, now(), operation, key, hash));
 
         let attempted = false;
         let upstream;

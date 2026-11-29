@@ -73,7 +73,7 @@ export async function startSentinelPeer({ file, peer, requestPi = createPeerClie
   try {
     if (hasCentralWriteGuard(db)) throw new Error('The Sentinel cutover database is protected against central writes');
     const accounts = createSentinelAccountOperations(db, env);
-    const dispatchTools = createSentinelPeerDispatcher({ db, history, requestPi });
+    const dispatchTools = createSentinelPeerDispatcher({ db, history, requestPi, accountRouting: env.GROCERY_STORE_ACCOUNT_ROUTING === '1' });
     const server = await startPeer(peer, request => {
       const account = accounts.get(request?.op);
       return account ? account(request) : dispatchTools(request);
@@ -93,6 +93,7 @@ export async function startSentinelPeer({ file, peer, requestPi = createPeerClie
 export async function runSentinel(env) {
   const peer = readPeerConfig(env, 'sentinel');
   if (peer) return startSentinelPeer({ file: databaseFile(env), peer, env });
+  if (env.GROCERY_STORE_ACCOUNT_ROUTING === '1') throw new Error('Store account routing requires the private Sentinel peer');
   const host = tailnetAddress(env.GROCERY_PI_ADDRESS);
   const gatewayPort = listenPort(env.GROCERY_GATEWAY_PORT);
   const port = listenPort(env.GROCERY_SENTINEL_PORT);

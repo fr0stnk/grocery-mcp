@@ -1,4 +1,5 @@
 import { AuthError } from './auth.js';
+import { parseAccountInvites } from './db/browser-identities.js';
 import { transaction } from './db/database.js';
 import { knownIdentity, parseMembers, signIn } from './db/identities.js';
 import { findLocalOwner } from './db/people.js';
@@ -27,6 +28,7 @@ export function createSentinelAccountOperations(db, env) {
     throw new Error('Cutover accounts require an imported active owner, GROCERY_OWNER_EMAIL and a Sentinel master key');
   }
   const members = parseMembers(env.GROCERY_OAUTH_USERS);
+  const existingInvites = env.GROCERY_STORE_ACCOUNT_ROUTING === '1' ? parseAccountInvites(env.GROCERY_PERSONAL_ACCOUNT_INVITES) : undefined;
   const profiles = createProfileStore(db, vault, owner.id);
   // Check existing encrypted data before opening the listener.
   profiles.read();
@@ -47,7 +49,7 @@ export function createSentinelAccountOperations(db, env) {
     }],
     ['identity_sign_in', request => transaction(db, () => {
       const { userId, role } = signIn(db, verifiedIdentity(request), {
-        ownerId: owner.id, ownerEmail, members, existingUsersOnly: true,
+        ownerId: owner.id, ownerEmail, members, existingUsersOnly: true, existingInvites,
       });
       return { userId, role };
     })],

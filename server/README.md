@@ -308,7 +308,7 @@ With `GROCERY_ACCOUNT_HTTP` set (HTTP mode only), the server also serves `/accou
 
 The opt-in personal account serves `/account` on a separate loopback listener for an HTTPS proxy. It uses a dedicated confidential OIDC client with authorization code, S256 PKCE and nonce validation. The callback uses single-use state bound to the browser's login cookie. The ID token signature, issuer and audience are verified. First sign-in requires an invited email verified by the issuer. The server accepts a verified UserInfo email only when its subject matches the ID token. [OpenID Connect Core](https://openid.net/specs/openid-connect-core-1_0.html#IDTokenValidation) · [Pilot configuration](../deploy/README.md#personal-account-pilot)
 
-First sign-in creates one Grocery profile on Sentinel with zero store grants. Repeat sign-in resolves the stored `(issuer, subject)` binding. Existing owner and household members with a binding keep their profile and existing access rules. An invite entry selects the personal account only. Removing the entry and restarting the pilot withdraws personal access for a user who depends on that entry. Disabling a user in SQLite also blocks the next request from an open session.
+First sign-in creates one Grocery profile on Sentinel with zero store grants. Repeat sign-in resolves the stored `(issuer, subject)` binding. Existing owner and household members with a binding keep their profile and existing access rules. In store account routing mode, a verified invited identity with an existing profile can also sign in to MCP. Its store permissions still come from `store_access`. Removing the invitation and restarting the pilot withdraws access based on that invitation. Disabling a user in SQLite also blocks the next request from an open session.
 
 Users edit their own name, phone and delivery address. The verified sign-in email is read-only. Profile and address edits use the existing encryption for phone and address details. Each write checks its origin and a form token tied to the current session. Login cookies last 10 minutes and session cookies last 8 hours. Both are `HttpOnly`, `Secure`, and `SameSite=Lax`. A service restart requires a fresh browser sign-in. User IDs and profiles persist in SQLite.
 
@@ -418,6 +418,26 @@ Put the Pi [deploy gate](../deploy/README.md#hold-single-host-deployments-during
 When `GROCERY_SENTINEL_BACKEND=1`, Pi starts with the guard and existing store bindings. It disables local price tracking. The existing token verifier runs on Pi. Sentinel links verified subjects to users already present in the cutover database and updates their sign-in timestamps. The private account page reads and saves the owner's profile and address on Sentinel. It also serves Pi's store login controls when Sentinel is unreachable.
 
 `GROCERY_SENTINEL_LEGACY_OWNER=1` retains the existing shared owner context for trusted callers on Pi's IPv4 loopback listener. That listener returns HTTP 503 by default with the cutover backend. Shared requests use the same owner ID and server read-only policy. The public listener still requires a verified token for each request. See the [account configuration](../deploy/README.md#authenticated-cutover-backend).
+
+### Store account selection
+
+With `GROCERY_STORE_ACCOUNT_ROUTING=1` on both peers, `list_store_accounts` shows the caller's grants and saved selections. Use `select_store_account` with the store and an allowed `store_account_id`. Sentinel records the choice and asks Pi to confirm local readiness. An expired or unavailable selection returns an error containing `storeAccountId`. The choice is retained so the next call still targets that account. Retrying selection checks readiness again.
+
+After explicit selection, supply `store_account_id` on store writes. Retry with the original account ID, arguments and `idempotency_key` where the tool accepts one. If the user switched accounts, the retry returns `ACCOUNT_SELECTION_CHANGED`. Missing IDs return `ACCOUNT_ID_REQUIRED`. Store grants are checked on the next call after revocation, including on an existing MCP session. Joint search and basket comparison continue returning the working store's results when another selected account fails. The failed store carries its error code and account ID when available.
+
+Pi keeps each new account's encrypted session, cart and operation journal under a separate directory. A keyed Rami Levy replay stays in that account's journal. Implicit legacy calls accept the existing arguments and use their original local bindings. They keep Shufersal's configured password fallback and Rami Levy's public catalog behavior when a legacy session expires. New accounts require their own valid session. See [configuration and schema rollback](../deploy/README.md#store-account-routing).
+
+### Store account routing stand
+
+From `server/`, run the automated stand using Node.js and OpenSSL.
+
+```bash
+npm run test:store-routing
+```
+
+The stand starts two private mTLS peers and a test HTTPS OIDC issuer. One Pi peer hosts the stable Rami Levy accounts `stage2-rami-A` and `stage2-rami-B`, with different carts and different prices for the same mock product. The test compares complete carts through MCP and directly in the fake adapter database, drops a reply after the journal commits, checks replay across a peer restart and restores both carts. The JSON diagnostic captures cart snapshots, counts and error codes for comparison.
+
+Set `GROCERY_TEST_SENTINEL_DIR` and `GROCERY_TEST_PI_DIR` to separate writable test mounts to run against a pinned image. For images without OpenSSL, use `GROCERY_TEST_TLS_DIR` as above. Set `GROCERY_TEST_PEER_TLS_DIR` to a read-only fixture directory with `ca.pem` and a `.pem` and `.key` for `pi`, `sentinel` and `other`. These throwaway certificates are signed by the test CA and carry the `127.0.0.1` IP SAN with server and client authentication. The test files from the same commit can be mounted read-only under `/app/server/test`.
 
 ## Configuration
 

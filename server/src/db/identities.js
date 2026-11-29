@@ -46,13 +46,15 @@ export function touchIdentity(db, { issuer, subject, userId, at }) {
  * the owner's store accounts in their role. Removing someone from the list, or
  * disabling them, refuses their next request.
  */
-export function signIn(db, { issuer, subject, email }, { ownerId, ownerEmail = null, members = new Map(), now = Date.now(), existingUsersOnly = false }) {
+export function signIn(db, { issuer, subject, email }, {
+  ownerId, ownerEmail = null, members = new Map(), now = Date.now(), existingUsersOnly = false, existingInvites,
+}) {
   if (!issuer || !subject) throw forbidden('the token names no subject');
   const owner = db.prepare('SELECT id, email FROM users WHERE id = ?').get(ownerId);
   const ownerAddress = normalizeIdentityEmail(ownerEmail) ?? normalizeIdentityEmail(owner?.email);
   const at = nowIso(now);
 
-  let identity = db.prepare('SELECT user_id FROM identities WHERE issuer = ? AND subject = ?').get(issuer, subject);
+  let identity = db.prepare('SELECT user_id, email FROM identities WHERE issuer = ? AND subject = ?').get(issuer, subject);
   if (!identity) {
     const address = normalizeIdentityEmail(email);
     if (!address) throw forbidden('no verified email came with this sign-in, so it cannot be linked to a person; sign in again allowing the email scope');
@@ -81,6 +83,7 @@ export function signIn(db, { issuer, subject, email }, { ownerId, ownerEmail = n
   let role = 'owner';
   if (user.id !== ownerId) {
     role = members.get(normalizeIdentityEmail(user.email));
+    if (!role && existingInvites?.has(normalizeIdentityEmail(identity.email))) role = 'shopper';
     if (!role) throw forbidden(`${user.email} is no longer allowed to use this server`);
   }
   touchIdentity(db, { issuer, subject, userId: user.id, at });

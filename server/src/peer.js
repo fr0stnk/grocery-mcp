@@ -3,6 +3,7 @@ import https from 'node:https';
 import path from 'node:path';
 import { listenPort, tailnetAddress } from './catalog-rpc.js';
 import { StoreError } from './normalize.js';
+import { routeError, routingErrors, validAccountId } from './store-routing-contract.js';
 import { BUILD } from './version.js';
 
 const ENDPOINT = '/peer/v1';
@@ -70,8 +71,9 @@ export function startPeer({ host, port, peer, ca, cert, key, peerFingerprint }, 
       const result = await dispatch(request);
       return reply(res, 200, { result });
     } catch (error) {
-      if (error instanceof StoreError && ['FORBIDDEN', 'INVALID_ARGUMENT'].includes(error.code)) {
-        return reply(res, error.code === 'FORBIDDEN' ? 403 : 400, { error: error.code });
+      if (error instanceof StoreError && Object.hasOwn(routingErrors, error.code)) {
+        return reply(res, routingErrors[error.code][0], { error: error.code,
+          ...(validAccountId(error.storeAccountId) && { storeAccountId: error.storeAccountId }) });
       }
       return reply(res, 503, { error: 'PEER_UNAVAILABLE' });
     } finally {
@@ -101,8 +103,9 @@ export function createPeerClient({ peer, remotePort, ca, cert, key, peerFingerpr
       try {
         const value = await json(res);
         if (res.statusCode === 200 && Object.hasOwn(value, 'result')) return resolve(value.result);
-        if (res.statusCode === 403 && value.error === 'FORBIDDEN') return reject(new StoreError('Access denied for this user or store account.', 'FORBIDDEN'));
-        if (res.statusCode === 400 && value.error === 'INVALID_ARGUMENT') return reject(new StoreError('Invalid peer request.', 'INVALID_ARGUMENT'));
+        if (Object.hasOwn(routingErrors, value.error) && res.statusCode === routingErrors[value.error][0]) {
+          return reject(routeError(value.error, value.storeAccountId));
+        }
       } catch {
         // The writer might already have committed when a reply is truncated.
       }
