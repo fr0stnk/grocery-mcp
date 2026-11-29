@@ -14,6 +14,8 @@ import { DbPreferenceStore } from './db/preferences.js';
 import { PriceHistory } from './history.js';
 import { startHttpServer } from './http.js';
 import { createPeerClient, readPeerConfig, startPeer } from './peer.js';
+import { createShufersalPermitVerifier } from './sentinel-shufersal.js';
+import { LOGIN_OPERATIONS, personalShufersalEnabled } from './shufersal-login-contract.js';
 import { recordSearchesWith } from './search.js';
 
 export async function startSentinel({ port, file, catalog, remoteCart = null }) {
@@ -73,8 +75,13 @@ export async function startSentinelPeer({ file, peer, requestPi = createPeerClie
   try {
     if (hasCentralWriteGuard(db)) throw new Error('The Sentinel cutover database is protected against central writes');
     const accounts = createSentinelAccountOperations(db, env);
-    const dispatchTools = createSentinelPeerDispatcher({ db, history, requestPi, accountRouting: env.GROCERY_STORE_ACCOUNT_ROUTING === '1' });
+    const accountRouting = env.GROCERY_STORE_ACCOUNT_ROUTING === '1';
+    const personalShufersal = personalShufersalEnabled(env);
+    if (personalShufersal && !accountRouting) throw new Error('Personal Shufersal requires Sentinel store routing');
+    const authorizeLogin = personalShufersal ? createShufersalPermitVerifier(db) : null;
+    const dispatchTools = createSentinelPeerDispatcher({ db, history, requestPi, accountRouting });
     const server = await startPeer(peer, request => {
+      if (authorizeLogin && request?.op === LOGIN_OPERATIONS.authorize) return authorizeLogin(request);
       const account = accounts.get(request?.op);
       return account ? account(request) : dispatchTools(request);
     });
@@ -93,7 +100,7 @@ export async function startSentinelPeer({ file, peer, requestPi = createPeerClie
 export async function runSentinel(env) {
   const peer = readPeerConfig(env, 'sentinel');
   if (peer) return startSentinelPeer({ file: databaseFile(env), peer, env });
-  if (env.GROCERY_STORE_ACCOUNT_ROUTING === '1') throw new Error('Store account routing requires the private Sentinel peer');
+  if (env.GROCERY_STORE_ACCOUNT_ROUTING === '1' || personalShufersalEnabled(env)) throw new Error('Store account routing requires the private Sentinel peer');
   const host = tailnetAddress(env.GROCERY_PI_ADDRESS);
   const gatewayPort = listenPort(env.GROCERY_GATEWAY_PORT);
   const port = listenPort(env.GROCERY_SENTINEL_PORT);

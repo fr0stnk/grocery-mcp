@@ -44,7 +44,7 @@ export function forwardedTools(stores, { readOnly }) {
   const routes = new Map();
   for (const store of stores) {
     for (const tool of store.tools ?? []) {
-      if (HOST_ONLY_TOOLS.has(tool.name)) continue;
+      if (HOST_ONLY_TOOLS.has(tool.name) || store.hiddenTools?.has(tool.name)) continue;
       const annotations = { ...tool.annotations, ...store.annotations?.[tool.name] };
       if (readOnly && annotations.readOnlyHint !== true) continue;
       const mutation = store.id === 'rami-levy' && RAMI_CART_WRITES.has(tool.name);

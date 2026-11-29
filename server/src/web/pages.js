@@ -83,6 +83,39 @@ export function renderSignIn() {
 <section><p>Sign in with the email on your invitation.</p><a class="button" href="/account/login">Sign in</a></section>`);
 }
 
+const shufersalNotices = {
+  pending: 'Finish signing in using the form you opened.',
+  running: 'Checking the new Shufersal login. Reload to see the result.',
+  rejected: 'Shufersal declined this login.',
+  verification_failed: 'The new login could not be verified by reading Shufersal.',
+  unknown: 'The latest sign-in result is unavailable. Check again shortly.',
+  expired: 'The sign-in form expired. Open a new one to try again.',
+  disconnect_pending: 'Disconnect is pending. Shufersal requests are paused for this account.',
+  unavailable: 'Store sign-in is unavailable for this account.',
+};
+
+function personalShufersal(connection, csrf) {
+  const { storeAccountId, connected, outcome, expiresAt } = connection;
+  const hidden = storeAccountId ? `<input type="hidden" name="store_account_id" value="${esc(storeAccountId)}">` : '';
+  return `<section class="store"><header><h2>Shufersal</h2><span class="pill ${connected ? 'good' : 'neutral'}">${connected ? 'Connected' : 'Not connected'}</span></header>
+${expiresAt ? `<p class="meta">Login valid until ${esc(expiresAt.slice(0, 10))}</p>` : ''}
+${shufersalNotices[outcome] ? `<p class="hint" role="status">${esc(shufersalNotices[outcome])}</p>` : ''}
+${outcome === 'unavailable' ? '' : form('connect-shufersal', csrf, hidden, connected ? 'Log in again' : 'Connect Shufersal')}
+${storeAccountId && (connected || expiresAt || ['pending', 'running', 'unknown', 'disconnect_pending'].includes(outcome)) ?
+    form('disconnect-shufersal', csrf, hidden, 'Disconnect Shufersal') : ''}</section>`;
+}
+
+export function renderShufersalCredentials({ storeAccountId, attempt, action }) {
+  return accountPage(`<header><h1>Connect Shufersal</h1></header><section>
+<p class="hint">Grocery uses these details once to sign in to your Shufersal account.</p>
+<form method="post" action="${esc(action)}">
+<input type="hidden" name="store_account_id" value="${esc(storeAccountId)}">
+<input type="hidden" name="attempt" value="${esc(attempt)}">
+${field('username', 'Shufersal email or ID number', '', { required: true, autocomplete: 'username', dir: 'ltr' })}
+${field('password', 'Shufersal password', '', { type: 'password', required: true, autocomplete: 'current-password', dir: 'ltr' })}
+<div class="actions"><button type="submit">Verify login</button></div></form><p><a href="/account">Back to account</a></p></section>`);
+}
+
 export function renderPage({ profile, address, accounts, csrf, flash, vaultReady, profileUnavailable = false, personal = null }) {
   const a = address ?? {};
   return accountPage(`<header><h1>Grocery account</h1><p class="lede">${personal
@@ -91,7 +124,7 @@ export function renderPage({ profile, address, accounts, csrf, flash, vaultReady
 ${personal ? form('logout', csrf, '', 'Sign out') : ''}</header>
 ${flash ? `<p class="flash ${flash.ok ? 'ok' : 'err'}" role="status">${esc(flash.message)}</p>` : ''}
 ${vaultReady ? '' : '<p class="flash err">The server has no master key (GROCERY_MASTER_KEY), so the phone, address and logins cannot be saved yet.</p>'}
-${personal ? '' : `<section><h2>Store logins</h2><div class="stores">${accounts.map((acc) => storeCard(acc, csrf)).join('') || '<p class="meta">No stores are configured on this server.</p>'}</div></section>`}
+${personal ? (personal.shufersal ? personalShufersal(personal.shufersal, csrf) : '') : `<section><h2>Store logins</h2><div class="stores">${accounts.map((acc) => storeCard(acc, csrf)).join('') || '<p class="meta">No stores are configured on this server.</p>'}</div></section>`}
 ${profileUnavailable ? '<section><h2>Profile and delivery address</h2><p>These details are temporarily unavailable.</p></section>' : `<section><h2>Profile</h2>${form('profile', csrf, `<div class="grid">
   ${field('firstName', 'First name', profile.firstName, { required: true, autocomplete: 'given-name' })}
   ${field('lastName', 'Last name', profile.lastName, { required: true, autocomplete: 'family-name' })}

@@ -439,6 +439,24 @@ The stand starts two private mTLS peers and a test HTTPS OIDC issuer. One Pi pee
 
 Set `GROCERY_TEST_SENTINEL_DIR` and `GROCERY_TEST_PI_DIR` to separate writable test mounts to run against a pinned image. For images without OpenSSL, use `GROCERY_TEST_TLS_DIR` as above. Set `GROCERY_TEST_PEER_TLS_DIR` to a read-only fixture directory with `ca.pem` and a `.pem` and `.key` for `pi`, `sentinel` and `other`. These throwaway certificates are signed by the test CA and carry the `127.0.0.1` IP SAN with server and client authentication. The test files from the same commit can be mounted read-only under `/app/server/test`.
 
+### Personal Shufersal login
+
+The optional web flow ties one Shufersal account to the invited user's Grocery profile. The account page checks the browser session, exact origin and CSRF token before opening a five-minute form. Submitting the form sends credentials to the Pi-only handler under the same HTTPS origin. Pi confirms the unused permit with Sentinel for the browser session, owner and account ID. Sentinel receives the connection status and expiry through mTLS. The password is used for that sign-in and discarded.
+
+Pi opens an isolated candidate adapter for password sign-in and opens a fresh adapter for the control read. After a confirmed read it stores the session with its Pi master key. The live adapter's working cookies stay in Pi's temporary filesystem. A refused login, failed verification or uncertain result leaves the active session and expiry intact. A newer attempt or disconnect invalidates the earlier permit. Disconnect also clears the local session. If Pi is unreachable during a disconnect, Sentinel pauses that account's store requests and retries the disconnect when its owner returns to the account page.
+
+Successful first verification grants the owner access and selects the account if the owner has no Shufersal selection. Reconnecting preserves the same `store_account_id`. The existing owner's Shufersal binding retains its local password fallback. See the [paired pilot settings](../deploy/README.md#personal-shufersal-pilot).
+
+### Personal Shufersal stand
+
+From `server/`, run the isolated stand with Node.js 22 and OpenSSL.
+
+```bash
+npm run test:shufersal-login
+```
+
+The stand uses the same test issuer, TLS directories and separate role mounts as the store routing test. The two Shufersal fixtures have distinct carts. A local retailer stub controls login replies and verification reads. It captures only synthetic snapshots and counters. The test exercises connection and replacement, expired permits, interrupted attempts, disconnect recovery, account isolation and detection of synthetic credentials in responses and logs.
+
 ## Configuration
 
 The adapters read their own variables, listed in the root `.env.example`. The server passes its full environment through to them. The server itself reads:

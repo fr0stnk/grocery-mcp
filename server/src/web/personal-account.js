@@ -7,26 +7,26 @@ import { databaseFile, openDatabase, transaction } from '../db/database.js';
 import { parseMembers } from '../db/identities.js';
 import { createProfileStore } from '../db/profile.js';
 import { createVault } from '../db/vault.js';
+import { createPeerClient, readPeerConfig } from '../peer.js';
+import { createSentinelShufersal } from '../sentinel-shufersal.js';
+import { personalShufersalEnabled } from '../shufersal-login-contract.js';
 import { ACCOUNT_HEADERS, readForm } from './account.js';
+import { ACCOUNT_SESSION_COOKIE as SESSION_COOKIE, readBrowserCookie } from './browser-cookies.js';
 import { ACCOUNT_CALLBACK, createBrowserOidc, httpsUrl } from './browser-oidc.js';
-import { renderPage, renderSignIn } from './pages.js';
+import { renderPage, renderShufersalCredentials, renderSignIn } from './pages.js';
+import { SHUFERSAL_CREDENTIALS } from './pi-shufersal-login.js';
 
 const LOGIN_COOKIE = '__Host-grocery_login';
-const SESSION_COOKIE = '__Host-grocery_account';
 const LOGIN_AGE = 600;
 const SESSION_AGE = 28_800;
 const FIELDS = {
   profile: ['firstName', 'lastName', 'phone'],
   address: ['city', 'street', 'houseNumber', 'apartment', 'floor', 'entrance', 'notes'],
   logout: [],
+  'connect-shufersal': ['store_account_id'],
+  'disconnect-shufersal': ['store_account_id'],
 };
-
-function cookie(req, name) {
-  const prefix = name + '=';
-  const matches = (req.headers.cookie ?? '').split(';').map(value => value.trim()).filter(value => value.startsWith(prefix));
-  const value = matches[0]?.slice(prefix.length);
-  return matches.length === 1 && /^[A-Za-z0-9_-]{43}$/.test(value) ? value : undefined;
-}
+const SHUFERSAL_ACTIONS = new Set(['connect-shufersal', 'disconnect-shufersal']);
 
 const setCookie = (name, value, age) => `${name}=${value}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${age}`;
 const clearCookie = name => setCookie(name, '', 0);
@@ -52,6 +52,7 @@ function records(age, now) {
   };
   return {
     get,
+    expires: id => entries.get(id)?.expires,
     delete: id => entries.delete(id),
     add(value) {
       if (entries.size >= 2048) for (const id of entries.keys()) get(id);
@@ -63,13 +64,14 @@ function records(age, now) {
   };
 }
 
-function personalAccountHandler({ origin, db, vault, oidc, identities, now }) {
+function personalAccountHandler({ origin, db, vault, oidc, identities, shufersal, now }) {
   const logins = records(LOGIN_AGE, now);
   const sessions = records(SESSION_AGE, now);
 
-  function view(person, session, flash) {
+  async function view(person, session, flash, status) {
     const profile = createProfileStore(db, vault, person.id, { keepEmail: true });
-    return renderPage({ ...profile.read(), personal: { signInEmail: person.verifiedEmail }, vaultReady: true,
+    const connection = shufersal ? status ?? await shufersal.status(person.id).catch(() => ({ outcome: 'unavailable', connected: false })) : null;
+    return renderPage({ ...profile.read(), personal: { signInEmail: person.verifiedEmail, shufersal: connection }, vaultReady: true,
       csrf: action => csrfToken(session, action), flash });
   }
 
@@ -86,8 +88,8 @@ function personalAccountHandler({ origin, db, vault, oidc, identities, now }) {
     const url = URL.parse(req.url, origin);
     if (!url || url.origin !== origin.origin) return send(400, 'Invalid account URL.');
 
-    const session = cookie(req, SESSION_COOKIE);
-    const loginId = cookie(req, LOGIN_COOKIE);
+    const session = readBrowserCookie(req, SESSION_COOKIE);
+    const loginId = readBrowserCookie(req, LOGIN_COOKIE);
     try {
       if (req.method === 'GET' && url.pathname === '/') return redirect('/account');
       if (req.method === 'GET' && url.pathname === '/account/login') {
@@ -117,6 +119,7 @@ function personalAccountHandler({ origin, db, vault, oidc, identities, now }) {
           if (error.code === 'FORBIDDEN') return send(403, error.message, headers);
           throw error;
         }
+        shufersal?.revokeBrowser(session);
         sessions.delete(session);
         const id = sessions.add(user);
         if (!id) return send(429, 'Sign-in is busy. Try again shortly.', headers);
@@ -125,23 +128,41 @@ function personalAccountHandler({ origin, db, vault, oidc, identities, now }) {
 
       const user = sessions.get(session);
       if (req.method === 'GET' && url.pathname === '/account') {
-        return page(200, user ? view(identities.requireUser(user), session) : renderSignIn());
+        return page(200, user ? await view(identities.requireUser(user), session) : renderSignIn());
       }
       const action = url.pathname.startsWith('/account/') ? url.pathname.slice('/account/'.length) : null;
       if (req.method !== 'POST' || !Object.hasOwn(FIELDS, action)) return send(404, 'Not found.');
+      if (SHUFERSAL_ACTIONS.has(action) && !shufersal) return send(404, 'Not found.');
       if (!user) return send(401, 'Sign in again to continue.');
       if (req.headers.origin !== origin.origin) return send(403, 'Cross-site form refused.');
       if (req.headers['content-type']?.split(';', 1)[0] !== 'application/x-www-form-urlencoded') {
         return send(415, 'Use a form to submit this request.');
       }
-      const { csrf, ...fields } = await readForm(req);
+      const { csrf, ...fields } = await readForm(req, { rejectDuplicates: SHUFERSAL_ACTIONS.has(action) });
       if (sessions.get(session) !== user || !equal(csrfToken(session, action), csrf)) {
         return send(403, 'This form has expired. Reload the page and try again.');
       }
       if (Object.keys(fields).some(name => !FIELDS[action].includes(name))) return send(400, 'Unexpected form field.');
       if (action === 'logout') {
+        shufersal?.revokeBrowser(session);
         sessions.delete(session);
         return redirect('/account', clearCookie(SESSION_COOKIE));
+      }
+      if (SHUFERSAL_ACTIONS.has(action)) {
+        const person = identities.requireUser(user);
+        try {
+          if (action === 'connect-shufersal') {
+            const ticket = await shufersal.begin(person.id, fields.store_account_id, session, sessions.expires(session));
+            return page(200, renderShufersalCredentials({ ...ticket, action: SHUFERSAL_CREDENTIALS }));
+          }
+          const connection = await shufersal.disconnect(person.id, fields.store_account_id);
+          return page(connection.outcome === 'disconnect_pending' ? 503 : 200, await view(person, session, undefined, connection));
+        } catch (error) {
+          if (error.code === 'FORBIDDEN') return send(403, 'You can manage only your own Shufersal account.');
+          if (error.code === 'INVALID_ARGUMENT') return send(400, 'Choose a valid Shufersal account.');
+          if (error.code === 'LOGIN_SUPERSEDED') return send(409, 'Open your account page and start a new Shufersal sign-in.');
+          return send(503, 'Shufersal sign-in is temporarily unavailable.');
+        }
       }
       try {
         const person = transaction(db, () => {
@@ -151,13 +172,14 @@ function personalAccountHandler({ origin, db, vault, oidc, identities, now }) {
           else profile.saveAddress(fields);
           return person;
         });
-        return page(200, view(person, session, { ok: true, message: action === 'profile' ? 'Profile saved.' : 'Address saved.' }));
+        return page(200, await view(person, session, { ok: true, message: action === 'profile' ? 'Profile saved.' : 'Address saved.' }));
       } catch (error) {
         if (error.code !== 'INVALID_ARGUMENT') throw error;
-        return page(400, view(identities.requireUser(user), session, { ok: false, message: error.message }));
+        return page(400, await view(identities.requireUser(user), session, { ok: false, message: error.message }));
       }
     } catch (error) {
       if (error.code === 'FORBIDDEN') {
+        try { shufersal?.revokeBrowser(session); } catch { /* The forbidden user cannot authorize a permit. */ }
         sessions.delete(session);
         return send(403, error.message, { 'set-cookie': clearCookie(SESSION_COOKIE) });
       }
@@ -166,7 +188,7 @@ function personalAccountHandler({ origin, db, vault, oidc, identities, now }) {
   };
 }
 
-export async function startPersonalAccount(env = process.env, { now = Date.now, fetcher } = {}) {
+export async function startPersonalAccount(env = process.env, { now = Date.now, fetcher, requestPi } = {}) {
   const origin = httpsUrl(env.GROCERY_PERSONAL_ACCOUNT_ORIGIN, 'GROCERY_PERSONAL_ACCOUNT_ORIGIN');
   const issuer = httpsUrl(env.GROCERY_CUTOVER_ISSUER, 'GROCERY_CUTOVER_ISSUER');
   const port = Number(env.GROCERY_PERSONAL_ACCOUNT_PORT ?? '18997');
@@ -183,7 +205,14 @@ export async function startPersonalAccount(env = process.env, { now = Date.now, 
     if (hasCentralWriteGuard(db)) throw new Error('The personal account requires writable central data on Sentinel');
     const oidc = await createBrowserOidc({ issuer, origin, clientId, secret, fetcher });
     const identities = createBrowserIdentities(db, { issuer: oidc.issuer, ownerEmail: env.GROCERY_OWNER_EMAIL, invites, members, now });
-    const server = http.createServer(personalAccountHandler({ origin, db, vault, oidc, identities, now }));
+    let shufersal;
+    if (personalShufersalEnabled(env)) {
+      const peer = requestPi ? null : readPeerConfig(env, 'sentinel');
+      if (env.GROCERY_STORE_ACCOUNT_ROUTING !== '1' || (!requestPi && !peer)) throw new Error('Personal Shufersal requires the Sentinel store routing peer');
+      shufersal = createSentinelShufersal({ db, now, requestPi: requestPi ?? createPeerClient({ ...peer, timeoutMs: 8000 }) });
+      shufersal.revokeAll();
+    }
+    const server = http.createServer(personalAccountHandler({ origin, db, vault, oidc, identities, shufersal, now }));
     await new Promise((resolve, reject) => {
       server.once('error', reject);
       server.listen(port, '127.0.0.1', resolve);

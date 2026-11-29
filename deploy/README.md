@@ -152,6 +152,16 @@ Sentinel stores one choice per user and store, and remains the source of grants.
 
 Take consistent snapshots of both databases before changing images. Migration 4 adds selections and routed journal attribution while preserving the existing Pi guard. Keep the [single-host deploy gate](#hold-single-host-deployments-during-cutover) on hold. For a rollback to a schema-3 image, drain the route and restore a compatible pre-upgrade snapshot or rehearse transferring later changes to a schema-3 database before restoring the prior paired images. Verify the Pi guard, the legacy owner path and the central data before restoring access. A v3 image cannot use an in-place v4 database with the existing guard.
 
+### Personal Shufersal pilot
+
+Use the [isolated two-account stand](../server/README.md#personal-shufersal-stand) first. For a paired pilot, use separate test projects, volumes, ports and a test HTTPS origin. On Pi use `compose.pi-peer.yaml`, set `GROCERY_PERSONAL_SHUFERSAL=1`, set `GROCERY_PERSONAL_ACCOUNT_ORIGIN` to the pilot HTTPS origin and reserve a loopback port using `GROCERY_SHUFERSAL_LOGIN_PORT`. Use `compose.sentinel.yaml`, `compose.sentinel-peer.yaml`, `compose.sentinel-account.yaml` and `compose.sentinel-shufersal.yaml` together on Sentinel. Enable store account routing on both peers and start Sentinel's `personal-account` profile. The peer and account services on Sentinel use the same test SQLite volume and readonly peer certificates.
+
+Terminate that pilot origin's TLS on Pi. Route the exact `/account/shufersal/credentials` path to the Pi login listener. Route `/account` and the rest of `/account/` through an authenticated private forward to Sentinel's loopback account service. Match the two upstream ports and preserve the HTTPS Host header. Disable request-body buffering and access logs on the credential path. Use proxy log formats that omit bodies and credential headers. [Example Pi route](shufersal-pilot.nginx.conf.example)
+
+Pi seals the active session in its separate account database and uses `/tmp` for candidate and live adapter cookies. Keep `/tmp` on tmpfs with the existing Pi Compose settings. Both peers close expired permits. Restarting the personal account process invalidates outstanding browser permits. The portal expects a single account process per pilot origin and database.
+
+Take paired compatible snapshots before migration 5. Restoring a schema-4 image requires a compatible snapshot or a verified transfer of later changes into a schema-4 database. Keep account directories, the Pi central guard and the [single-host deploy hold](#hold-single-host-deployments-during-cutover) in place for a paired rollback.
+
 ### Sentinel backup and restore
 
 The backup container uses the [SQLite Online Backup API](https://sqlite.org/backup.html) against the running WAL database. Plaintext snapshot files are transient in the container's tmpfs. Each snapshot passes SQLite integrity and foreign-key checks and leaves the container as AES-256-GCM ciphertext plus a SHA-256 file. The destination stores both together. Retention applies to completed archive pairs. Use a dedicated remote directory and a single timer per directory.

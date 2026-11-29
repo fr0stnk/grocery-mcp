@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { AccountMonitor, tokenExpiry } from './accounts.js';
 import { createStores } from './config.js';
@@ -54,31 +55,37 @@ function accountSession(db, vault, binding, now) {
   return session;
 }
 
-function storeEnvironment(env, binding, folder, session, revision) {
-  const prefix = binding.store === 'shufersal' ? 'GROCERY_SHUFERSAL_' : 'GROCERY_RAMI_LEVY_';
-  const child = { HOME: folder, GROCERY_STORES: binding.store };
+export function isolatedStoreEnvironment(env, store, folder) {
+  const prefix = store === 'shufersal' ? 'GROCERY_SHUFERSAL_' : 'GROCERY_RAMI_LEVY_';
+  const child = { HOME: folder, GROCERY_STORES: store };
   for (const suffix of settings) {
     const name = prefix + suffix;
     if (env[name] !== undefined) child[name] = env[name];
   }
+  return child;
+}
+
+function storeEnvironment(env, binding, folder, session, revision, scratch) {
+  const child = isolatedStoreEnvironment(env, binding.store, folder);
   if (binding.store === 'rami-levy') {
     return { ...child, RAMI_LEVY_BEARER_TOKEN: session.bearerToken, RAMI_LEVY_ECOM_TOKEN: session.ecomToken,
       RAMI_LEVY_USER_AGENT: session.userAgent, RAMI_LEVY_DB_PATH: path.join(folder, 'cart.db'),
       ...(typeof session.cookie === 'string' && { RAMI_LEVY_COOKIE: session.cookie }),
       ...(typeof session.store === 'string' && { RAMI_LEVY_STORE: session.store }) };
   }
-  const cookieFile = path.join(folder, 'cookies.json');
+  const cookieFile = path.join(scratch ?? folder, 'cookies.json');
   const marker = path.join(folder, 'cookie-revision');
-  if (!fs.existsSync(marker) || fs.readFileSync(marker, 'utf8') !== revision || !readCookieJar(cookieFile)) {
+  if (scratch || !fs.existsSync(marker) || fs.readFileSync(marker, 'utf8') !== revision || !readCookieJar(cookieFile)) {
     writeCookieJar(cookieFile, session);
-    fs.writeFileSync(marker, revision, { mode: 0o600 });
+    if (!scratch) fs.writeFileSync(marker, revision, { mode: 0o600 });
   }
   return { ...child, SHUFERSAL_COOKIE_FILE: cookieFile, SHUFERSAL_CHOICES_FILE: path.join(folder, 'choices.json'),
-    SHUFERSAL_USER_DATA_DIR: path.join(folder, 'browser') };
+    SHUFERSAL_USER_DATA_DIR: path.join(scratch ?? folder, 'browser') };
 }
 
 export function createPiStoreBindings({ db, file, stores, vault, env = process.env, cartJournal, delivery, monitor,
-  makeStores = createStores, makeDelivery = createDelivery, limit = storeAdapterLimit(env), now = Date.now }) {
+  makeStores = createStores, makeDelivery = createDelivery, limit = storeAdapterLimit(env), now = Date.now,
+  temporaryShufersalSessions = false }) {
   const accountRow = (target, id) => target.prepare('SELECT * FROM store_accounts WHERE id = ?').get(id);
   const legacy = new Map(stores.map(store => {
     const binding = rowBinding(accountRow(db, store.storeAccountId));
@@ -99,8 +106,22 @@ export function createPiStoreBindings({ db, file, stores, vault, env = process.e
   };
   const retire = async entry => {
     resident.delete(entry.id);
-    await entry.store.close();
+    try { await entry.store.close(); } finally {
+      if (entry.scratch) fs.rmSync(entry.scratch, { recursive: true, force: true });
+    }
   };
+
+  function invalidateShufersal(id) {
+    return coordinate(async () => {
+      const entry = resident.get(id);
+      if (entry) {
+        entry.retired = true;
+        if (!entry.busy) await retire(entry);
+      }
+      const { folder } = paths(id);
+      for (const name of ['cookies.json', 'cookie-revision']) fs.rmSync(path.join(folder, name), { force: true });
+    });
+  }
 
   async function bind(input) {
     const binding = checkBinding(input);
@@ -144,7 +165,7 @@ export function createPiStoreBindings({ db, file, stores, vault, env = process.e
       checkSession(row, { now: now() });
       const revision = digest(row.session_enc);
       let entry = resident.get(binding.id);
-      if (entry && entry.revision !== revision) {
+      if (entry && (entry.retired || entry.revision !== revision)) {
         if (entry.busy) throw routeError('ACCOUNT_UNAVAILABLE', binding.id);
         await retire(entry);
         entry = null;
@@ -160,12 +181,23 @@ export function createPiStoreBindings({ db, file, stores, vault, env = process.e
         checkSession(current, { now: now() });
         const currentRevision = digest(current.session_enc);
         const session = accountSession(account, vault, binding, now());
-        const childEnv = storeEnvironment(env, binding, folder, session, currentRevision);
-        const [store] = makeStores(childEnv);
-        store.storeAccountId = binding.id;
-        store.cwd = folder;
-        store.cacheKey = `account:${binding.id}:${currentRevision}`;
-        entry = { id: binding.id, revision: currentRevision, busy: 0, store, monitor: new AccountMonitor({ env: childEnv }), delivery: makeDelivery(childEnv) };
+        const scratch = temporaryShufersalSessions && binding.store === 'shufersal' ? fs.mkdtempSync(path.join(os.tmpdir(), 'grocery-shufersal-active-')) : null;
+        try {
+          const childEnv = storeEnvironment(env, binding, folder, session, currentRevision, scratch);
+          const [store] = makeStores(childEnv);
+          store.storeAccountId = binding.id;
+          store.cwd = folder;
+          store.cacheKey = `account:${binding.id}:${currentRevision}`;
+          if (scratch) {
+            store.quiet = true;
+            store.hiddenTools = new Set(['login']);
+          }
+          entry = { id: binding.id, revision: currentRevision, busy: 0, store, scratch,
+            monitor: new AccountMonitor({ env: childEnv }), delivery: makeDelivery(childEnv) };
+        } catch (error) {
+          if (scratch) fs.rmSync(scratch, { recursive: true, force: true });
+          throw error;
+        }
       }
       resident.delete(binding.id);
       resident.set(binding.id, entry);
@@ -190,11 +222,14 @@ export function createPiStoreBindings({ db, file, stores, vault, env = process.e
       entry = await borrow({ binding, folder, account });
       return await run({ ...entry, cartJournal: createCartJournal(account, accountDb) });
     } finally {
-      if (entry) entry.busy--;
       account.close();
+      if (entry) {
+        entry.busy--;
+        if (!entry.busy && entry.retired) await coordinate(() => resident.get(entry.id) === entry ? retire(entry) : undefined);
+      }
     }
   }
 
-  return { bind, use, legacy: [...legacy.values()].map(entry => entry.binding), paths,
+  return { bind, use, legacy: [...legacy.values()].map(entry => entry.binding), paths, invalidateShufersal,
     close: () => coordinate(() => Promise.all([...resident.values()].map(retire))) };
 }

@@ -1,0 +1,16 @@
+# Overlay for the Sentinel peer and personal account projects during a Shufersal pilot.
+services:
+  sentinel:
+    environment:
+      GROCERY_PERSONAL_SHUFERSAL: "1"
+  personal-account:
+    environment:
+      GROCERY_STORE_ACCOUNT_ROUTING: ${GROCERY_STORE_ACCOUNT_ROUTING:-0}
+      GROCERY_PERSONAL_SHUFERSAL: "1"
+      GROCERY_PI_ADDRESS: ${GROCERY_PI_ADDRESS:?Set the Pi tailnet IPv4}
+      GROCERY_SENTINEL_ADDRESS: ${GROCERY_SENTINEL_ADDRESS:?Set the Sentinel tailnet IPv4}
+      GROCERY_PI_PEER_PORT: ${GROCERY_PI_PEER_PORT:?Set the private Pi peer port}
+      GROCERY_SENTINEL_PEER_PORT: ${GROCERY_SENTINEL_PEER_PORT:?Set the private Sentinel peer port}
+      GROCERY_PEER_TLS_DIR: /run/grocery-peer
+    volumes:
+      - ${GROCERY_PEER_CERT_DIR:?Set the Sentinel certificate directory}:/run/grocery-peer:ro

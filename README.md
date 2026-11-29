@@ -78,6 +78,8 @@ The optional personal `/account` on Sentinel lets invited people sign in with Po
 
 The optional [store account routing mode](deploy/README.md#store-account-routing) lets an authorized MCP user select one account per store. Sentinel checks the user's store grants and saves their selection. Pi uses the selected account's session, cart and journal. Once an account is selected, writes and retries must include its `store_account_id`. Existing implicit routes use their original bindings. [Run the two-account acceptance stand](server/README.md#store-account-routing-stand)
 
+The optional personal Shufersal pilot adds connect, sign-in again and disconnect to the personal account page. The browser sends credentials to Pi, which checks the new session with a store read before activating it. Sentinel tracks the account and connection status. [Pilot setup](deploy/README.md#personal-shufersal-pilot) · [Two-account stand](server/README.md#personal-shufersal-stand)
+
 ## Credentials
 
 Docker Compose reads `.env` from the repository root, and git ignores it. Wrap each value in single quotes. Compose then keeps characters such as `$`, `!`, `#` and spaces exactly as written. A value itself cannot contain a single quote.

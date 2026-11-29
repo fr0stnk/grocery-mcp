@@ -72,7 +72,7 @@ export function createSentinelStoreRouter({ db, history, requestPi }) {
     }
     const binding = bindingOf(account);
     if (!selected && binding.revision !== previous.revision) throw routeError('ACCOUNT_BINDING_MISMATCH', account.id);
-    if (!selected && account.status === 'disconnected') throw routeError('ACCOUNT_RECONNECT_REQUIRED', account.id);
+    if ((!selected || account.personalShufersal) && account.status === 'disconnected') throw routeError('ACCOUNT_RECONNECT_REQUIRED', account.id);
     return { ...binding, explicit: Boolean(selected), write: !readOnly(principal) && account.role !== 'viewer' };
   }
 
@@ -122,11 +122,11 @@ export function createSentinelStoreRouter({ db, history, requestPi }) {
     const { store, store_account_id: id } = args;
     if (!validStoreId(store) || !validAccountId(id)) throw routeError('INVALID_ARGUMENT', id);
     if (readOnly(principal)) throw routeError('FORBIDDEN', id);
-    const account = transaction(db, () => {
+    transaction(db, () => {
       if (!rights(principal).some(a => a.id === id && a.store === store)) throw routeError('FORBIDDEN', id);
       setSelection.run(principal.userId, store, id);
-      return current(principal, store);
     });
+    const account = current(principal, store);
     await legacyBindings(id);
     const ready = await send('bind_account', { binding: verifyCurrent(principal, account, []) }, id);
     requireRoutingVersion(ready?.routingVersion, id);

@@ -24,6 +24,8 @@ The personal account pilot has a separate local HTTPS stand and acceptance comma
 
 The store account routing stand uses the same test issuer and starts both private peers. Run `npm run test:store-routing` from `server/` to verify selection, account-specific prices, keyed replays, guard migration and restoration of the two fixture carts. [Run the routing stand](../server/README.md#store-account-routing-stand)
 
+Run `npm run test:shufersal-login` from `server/` for the personal Shufersal pilot. It uses a test HTTPS origin at the Pi edge, a test OIDC issuer, private mTLS and isolated SQLite files. Its diagnostic reports synthetic cart snapshots and counters, login outcomes and secret-marker counts. [Run the stand](../server/README.md#personal-shufersal-stand)
+
 ## `set_rami_levy_tokens.py`
 
 On a server with the account page (`GROCERY_ACCOUNT_HTTP`), paste the same **Copy as cURL** there instead. The login is then kept encrypted in the database and takes priority over `.env`.

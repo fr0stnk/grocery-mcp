@@ -17,6 +17,7 @@ import { saveProfile } from '../../src/db/profile.js';
 import { createVault, newMasterKey } from '../../src/db/vault.js';
 import { startAccountServer } from '../../src/web/account.js';
 import { startPersonalAccount } from '../../src/web/personal-account.js';
+import { SHUFERSAL_CREDENTIALS } from '../../src/web/pi-shufersal-login.js';
 
 export const personas = {
   first: ['first-subject', 'one@example.test'],
@@ -137,14 +138,16 @@ function fixtureIssuer(tls) {
   return { server, calls, base, mcpToken };
 }
 
-export async function personalAccountStand({ now = Date.now } = {}) {
+export async function personalAccountStand({ now = Date.now, provision } = {}) {
   const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'grocery-personal-account-'));
   const folders = [folder];
   const databases = [];
   const servers = [];
+  let stage;
   const closeServer = server => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); });
   const close = async () => {
     for (const server of servers.reverse()) if (server.listening) await closeServer(server);
+    await stage?.close();
     for (const db of databases) db.close();
     for (const dir of folders) await fs.rm(dir, { recursive: true, force: true });
   };
@@ -169,7 +172,8 @@ export async function personalAccountStand({ now = Date.now } = {}) {
     const issuer = provider.base();
     let account;
     const proxy = https.createServer(tls, (req, res) => {
-      const upstream = http.request({ hostname: '127.0.0.1', port: account.address().port, method: req.method, path: req.url, headers: req.headers }, response => {
+      const port = stage && req.url === SHUFERSAL_CREDENTIALS ? stage.credentialPort() : account.address().port;
+      const upstream = http.request({ hostname: '127.0.0.1', port, method: req.method, path: req.url, headers: req.headers }, response => {
         res.writeHead(response.statusCode, response.headers);
         response.pipe(res);
       });
@@ -209,12 +213,13 @@ export async function personalAccountStand({ now = Date.now } = {}) {
     const legacy = await startAccountServer({ host: '127.0.0.1', port: 0, db: pi, vault, ownerId: owner.id,
       profiles: createRemoteProfileStore(async request => operations.get(request.op)(request), owner.id) });
     servers.push(legacy);
+    stage = await provision?.({ env, origin, issuer, db, pi, piFile, owner, folder });
     const start = async () => {
-      account = await startPersonalAccount(env, { now, fetcher });
+      account = await startPersonalAccount(env, { now, fetcher, requestPi: stage?.requestPi });
       servers.push(account);
     };
     await start();
-    return { ca, origin, issuer, fetcher, env, db, pi, piFile, owner, ownerInfo, member, calls: provider.calls, mcpToken: provider.mcpToken, signInLegacy,
+    return { ca, origin, issuer, fetcher, env, db, pi, piFile, owner, ownerInfo, member, calls: provider.calls, mcpToken: provider.mcpToken, signInLegacy, stage,
       legacyUrl: `http://127.0.0.1:${legacy.address().port}/account`, close,
       get privateUrl() { return `http://127.0.0.1:${account.address().port}/account`; },
       async restart() { await closeServer(account); await start(); },

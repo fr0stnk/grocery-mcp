@@ -24,9 +24,13 @@ import { jarExpiry, readCookieJar, writeCookieJar } from './shufersal-session.js
 import { StoreError } from './normalize.js';
 import { tokenExpiry } from './accounts.js';
 import { createPeerClient, readPeerConfig, startPeer } from './peer.js';
+import { createPiShufersal } from './pi-shufersal.js';
 import { createPiStoreBindings } from './pi-store-bindings.js';
 import { createPiStoreRouter } from './pi-store-routing.js';
+import { personalShufersalEnabled } from './shufersal-login-contract.js';
 import { startAccountServer } from './web/account.js';
+import { httpsUrl } from './web/browser-oidc.js';
+import { startPiShufersalLogin } from './web/pi-shufersal-login.js';
 import { PriceHistory, startTracker } from './history.js';
 import { recordSearchesWith, searchStore } from './search.js';
 import { parseListen, startHttpServer } from './http.js';
@@ -60,6 +64,12 @@ const routeSentinel = process.env.GROCERY_SENTINEL_BACKEND === '1';
 if (routeSentinel && (!peer || !oauth || !httpListen)) throw new Error('The Sentinel backend requires the signed-in HTTP entry point and a private peer');
 const accountRouting = process.env.GROCERY_STORE_ACCOUNT_ROUTING === '1';
 if (accountRouting && !routeSentinel) throw new Error('Store account routing requires the Sentinel backend on Pi');
+const enablePersonalShufersal = personalShufersalEnabled(process.env);
+const loginPort = Number(process.env.GROCERY_SHUFERSAL_LOGIN_PORT ?? '18998');
+const loginOrigin = enablePersonalShufersal ? httpsUrl(process.env.GROCERY_PERSONAL_ACCOUNT_ORIGIN, 'GROCERY_PERSONAL_ACCOUNT_ORIGIN') : null;
+if (enablePersonalShufersal && (!accountRouting || readOnly || loginOrigin.pathname !== '/' || !Number.isInteger(loginPort) || loginPort < 1024 || loginPort > 65535)) {
+  throw new Error('Personal Shufersal needs Pi store routing, a writable server, an HTTPS origin and a private login port');
+}
 const preserveLegacyOwner = process.env.GROCERY_SENTINEL_LEGACY_OWNER === '1';
 if (preserveLegacyOwner && (!routeSentinel || httpListen.host !== '127.0.0.1')) {
   throw new Error('The legacy owner relay requires the Sentinel backend and IPv4 loopback');
@@ -78,6 +88,7 @@ let auditFor = () => audit;
 let people = null;
 let cartJournal = null;
 let storeBindings = null;
+let personalShufersal = null;
 let guardedSource = false;
 try {
   const file = databaseFile();
@@ -104,7 +115,8 @@ try {
   const vault = createVault();
   if (accountRouting) {
     if (!vault.available) throw new Error('Store account routing on Pi requires a master key');
-    storeBindings = createPiStoreBindings({ db, file, stores, vault, cartJournal, delivery, monitor });
+    storeBindings = createPiStoreBindings({ db, file, stores, vault, cartJournal, delivery, monitor, temporaryShufersalSessions: enablePersonalShufersal });
+    if (enablePersonalShufersal) personalShufersal = createPiShufersal({ bindings: storeBindings, vault, requestSentinel: requestSentinelAccount });
   }
   log(`database ${file}: ${accounts.length} store accounts${vault.available ? `, master key v${vault.keyVersion}` : ', no master key yet (GROCERY_MASTER_KEY)'}`);
 
@@ -213,7 +225,8 @@ if (peer) {
   if (!people || !cartJournal) throw new Error('The private Pi peer needs the cart journal database');
   const dispatch = storeBindings ? createPiStoreRouter({ bindings: storeBindings, history, readOnly }) :
     createPiPeerDispatcher({ db: people.db, stores, members, cartJournal, delivery, monitor, history, readOnly });
-  await startPeer(peer, dispatch);
+  await startPeer(peer, request => (personalShufersal?.operations.get(request?.op) ?? dispatch)(request));
+  if (personalShufersal) await startPiShufersalLogin({ origin: loginOrigin, port: loginPort, submit: personalShufersal.submit });
 }
 if (httpListen) {
   const makeLoopbackServer = preserveLegacyOwner

@@ -33,18 +33,24 @@ export function allowedListenHost(host) {
   return false;
 }
 
-export function readForm(req) {
+export function readForm(req, { limit = MAX_BODY, rejectDuplicates = false } = {}) {
   return new Promise((resolve, reject) => {
     let size = 0;
     const chunks = [];
     req.on('data', (c) => {
       size += c.length;
-      if (size > MAX_BODY) {
+      if (size > limit) {
         reject(Object.assign(new Error('the form is too large'), { status: 413 }));
         req.destroy();
       } else chunks.push(c);
     });
-    req.on('end', () => resolve(Object.fromEntries(new URLSearchParams(Buffer.concat(chunks).toString('utf8')))));
+    req.on('end', () => {
+      const form = new URLSearchParams(Buffer.concat(chunks).toString('utf8'));
+      const fields = Object.fromEntries(form);
+      if (rejectDuplicates && form.size !== Object.keys(fields).length) {
+        reject(Object.assign(new Error('Duplicate form field'), { status: 400 }));
+      } else resolve(fields);
+    });
     req.on('error', reject);
   });
 }

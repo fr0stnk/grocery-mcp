@@ -11,6 +11,13 @@ export const STORE_SELECTION_GUARDS = ['INSERT', 'UPDATE', 'DELETE'].map(operati
     BEGIN SELECT RAISE(ABORT, 'GROCERY_CENTRAL_WRITES_LOCKED'); END` };
 });
 
+export const PERSONAL_SHUFERSAL_GUARDS = ['INSERT', 'UPDATE', 'DELETE'].map(operation => {
+  const name = `grocery_personal_shufersal_guard_${operation.toLowerCase()}`;
+  return { name, sql: `CREATE TRIGGER ${name} BEFORE ${operation} ON personal_shufersal
+    WHEN EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'trigger' AND name = 'grocery_central_guard_users_insert')
+    BEGIN SELECT RAISE(ABORT, 'GROCERY_CENTRAL_WRITES_LOCKED'); END` };
+});
+
 export const MIGRATIONS = [
   {
     version: 1,
@@ -174,6 +181,31 @@ export const MIGRATIONS = [
       );
       ${STORE_SELECTION_GUARDS.map(({ sql }) => sql + ';').join('\n')}
       ALTER TABLE cart_syncs ADD COLUMN actor_user_id TEXT;
+    `,
+  },
+  {
+    version: 5,
+    name: 'personal Shufersal login coordination',
+    sql: `
+      CREATE TABLE personal_shufersal (
+        store_account_id TEXT PRIMARY KEY REFERENCES store_accounts(id) ON DELETE CASCADE,
+        user_id TEXT NOT NULL UNIQUE REFERENCES users(id),
+        generation INTEGER NOT NULL DEFAULT 0,
+        disconnect_pending INTEGER NOT NULL DEFAULT 0 CHECK (disconnect_pending IN (0, 1)),
+        granted INTEGER NOT NULL DEFAULT 0 CHECK (granted IN (0, 1)),
+        attempt_hash TEXT,
+        browser_hash TEXT,
+        permit_until INTEGER
+      );
+      ${PERSONAL_SHUFERSAL_GUARDS.map(({ sql }) => sql + ';').join('\n')}
+      CREATE TABLE shufersal_login_attempts (
+        store_account_id TEXT PRIMARY KEY REFERENCES store_accounts(id) ON DELETE CASCADE,
+        generation INTEGER NOT NULL,
+        attempt_hash TEXT,
+        expires_at INTEGER,
+        worker TEXT,
+        outcome TEXT NOT NULL CHECK (outcome IN ('pending', 'running', 'connected', 'rejected', 'verification_failed', 'unknown', 'expired', 'disconnected'))
+      );
     `,
   },
 ];

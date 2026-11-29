@@ -32,6 +32,7 @@ export const routingErrors = {
   ACCOUNT_SELECTION_CHANGED: [409, 'The selected store account changed. Check the selection before retrying.'],
   ACCOUNT_RECONNECT_REQUIRED: [409, 'The selected store account requires reconnection.'],
   ACCOUNT_UNAVAILABLE: [503, 'The selected store account is unavailable. Retry keyed changes with the same account, key and arguments. Check the store state before retrying an unkeyed change.'],
+  LOGIN_SUPERSEDED: [409, 'Start a new Shufersal sign-in from your account page.'],
   CART_SYNC_UNCONFIRMED: [503, 'Pi did not confirm the cart change. Retry a keyed write with the same account, key and arguments. Inspect the cart before retrying an unkeyed write.'],
 };
 

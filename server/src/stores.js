@@ -33,7 +33,7 @@ export class StoreClient {
       args: this.args,
       cwd: this.cwd,
       env: this.env,
-      stderr: 'pipe',
+      stderr: this.quiet ? 'ignore' : 'pipe',
     });
     transport.stderr?.on('data', (chunk) => {
       const text = chunk.toString();

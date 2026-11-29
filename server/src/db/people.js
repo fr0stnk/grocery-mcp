@@ -69,8 +69,10 @@ export function ensureEnvironmentStoreAccount(db, store, ownerId) {
 /** Store accounts a person may use, with their role on each. Secrets are never selected here. */
 export function storeAccountsFor(db, userId) {
   return db
-    .prepare(`SELECT a.id, a.store, a.owner_user_id AS ownerId, a.label, a.status, a.expires_at, a.last_verified_at, a.last_error, x.role
+    .prepare(`SELECT a.id, a.store, a.owner_user_id AS ownerId, a.label, a.status, a.expires_at, a.last_verified_at, a.last_error, x.role,
+        p.store_account_id IS NOT NULL AS personalShufersal
       FROM store_access x JOIN store_accounts a ON a.id = x.store_account_id
+      LEFT JOIN personal_shufersal p ON p.store_account_id = a.id
       WHERE x.user_id = ? ORDER BY a.store, a.created_at`)
     .all(userId);
 }
