@@ -101,6 +101,66 @@ const PORRIDGE = new Set(['דייסה', 'דייסת']);
 const INFANT = new Set(['תינוק', 'תינוקות']);
 const INFANT_CEREAL_BRANDS = ['מטרנה', 'materna'];
 
+const TORTILLA = new Set(['טורטיה', 'טורטייה', 'טורטיות', 'tortilla', 'tortillas']);
+const CORN = new Set(['תירס', 'corn', 'maize']);
+const CHICKPEA = new Set(['חומוס', 'chickpea', 'chickpeas']);
+const WHOLE_GRAINS = new Set(['גרגרי', 'גרגירי', 'גרגרים', 'גרגירים', 'גרעיני', 'גרעינים']);
+const CANNED = new Set(['משומר', 'משומרת', 'משומרים', 'משומרות', 'שימורים', 'שימורי', 'פחית', 'canned', 'tinned']);
+const FETA = new Set(['פטה', 'פטא', 'feta']);
+const CHEESE = new Set(['גבינה', 'גבינת', 'cheese']);
+const CURRY = new Set(['קארי', 'קרי', 'curry']);
+const PASTE = new Set(['משחה', 'משחת', 'מחית', 'paste']);
+const GREEN = new Set(['ירוק', 'ירוקה', 'green']);
+const SNACK = new Set(['חטיף', 'חטיפי', 'חטיפים', 'ציפס', 'נאצוס', 'nachos', 'chips']);
+const PREPARED = new Set(['מטבל', 'טבילה', 'ממרח', 'סלט', 'dip', 'spread', 'salad']);
+const NOT_CANNED = new Set(['יבש', 'יבשה', 'יבשים', 'יבשות', 'מיובש', 'מיובשים', 'קפוא', 'קפואים', 'קמח', 'קלוי', 'קלויים', 'dry', 'dried', 'flour', 'frozen']);
+const OTHER_CHEESE = new Set(['חלומי', 'הלומי', 'halloumi']);
+const SAUCE = new Set(['רוטב', 'רטבי', 'sauce']);
+const formWords = text => wordsOf(String(text ?? '').normalize('NFD').replace(/\p{M}/gu, '')
+  .replace(/(?<=[\u05D0-\u05EA])['’׳](?=[\u05D0-\u05EA])/gu, ''));
+const mentions = (words, markers) => words.some(word => inSet(markers, word));
+const inBrine = words => words.includes('מלח') && (words.includes('במי') || words.includes('מי'));
+
+/**
+ * Explicit ingredient forms must survive store fallbacks and barcode ranking.
+ * These catalog names identify the ingredient more precisely than shared words.
+ */
+export function ingredientFilter(query) {
+  const asked = formWords(query);
+  const head = asked.find(word => !isPackaging(word)) ?? '';
+  if (inSet(TORTILLA, head) && !mentions(asked, SNACK)) {
+    const corn = mentions(asked, CORN);
+    return ({ name }) => {
+      const words = formWords(name);
+      return mentions(words, TORTILLA) && !mentions(words, SNACK) && (!corn || mentions(words, CORN));
+    };
+  }
+  if ((inSet(CHICKPEA, head) || inSet(WHOLE_GRAINS, head) || inSet(CANNED, head)) && mentions(asked, CHICKPEA) &&
+      (mentions(asked, CANNED) || inBrine(asked)) && !mentions(asked, PREPARED)) {
+    return ({ name }) => {
+      const words = formWords(name);
+      return mentions(words, CHICKPEA) && (mentions(words, CANNED) || inBrine(words)) &&
+        !mentions(words, PREPARED) && !mentions(words, NOT_CANNED);
+    };
+  }
+  if ((inSet(FETA, head) || inSet(CHEESE, head)) && mentions(asked, FETA) &&
+      !mentions(asked, PREPARED) && !mentions(asked, OTHER_CHEESE)) {
+    return ({ name }) => {
+      const words = formWords(name);
+      return mentions(words, FETA) && !mentions(words, PREPARED) && !mentions(words, OTHER_CHEESE);
+    };
+  }
+  if ((inSet(CURRY, head) || inSet(PASTE, head)) && mentions(asked, CURRY) &&
+      mentions(asked, PASTE) && !mentions(asked, SAUCE)) {
+    const green = mentions(asked, GREEN);
+    return ({ name }) => {
+      const words = formWords(name);
+      return mentions(words, CURRY) && mentions(words, PASTE) && !mentions(words, SAUCE) && (!green || mentions(words, GREEN));
+    };
+  }
+  return null;
+}
+
 export function isBabyPorridgeQuery(query) {
   const [head, ...rest] = wordsOf(query);
   return PORRIDGE.has(head) && rest.some((word) => INFANT.has(bareOf(word)));
@@ -181,6 +241,13 @@ export function scoreOf(item, terms, query) {
   const words = wordsOf(item.name ?? '').filter((w) => !isPackaging(w));
   const queryWords = wordsOf(query);
   const asked = new Set([...queryWords, ...queryWords.map(bareOf), ...queryWords.flatMap((w) => IMPLIES[bareOf(w)] ?? [])]);
+  if (mentions(queryWords, CURRY) && mentions(queryWords, PASTE)) {
+    for (const word of PASTE) asked.add(word);
+  }
+  if (mentions(queryWords, CHICKPEA) && (mentions(queryWords, CANNED) || inBrine(queryWords))) {
+    for (const word of CANNED) asked.add(word);
+    if (inBrine(words)) asked.add('מלח');
+  }
   const head = terms.length > 0 && words.slice(0, 2).some((w) => wordMatches(terms[0], w));
   const sugarQuery = terms[0]?.forms.includes('סוכר');
   const unrequested = words.filter((w) =>
@@ -210,9 +277,11 @@ export function scoreOf(item, terms, query) {
 export function bestCandidates(list, query) {
   const terms = queryTerms(query);
   if (!terms.length || !/[֐-׿]/u.test(query)) return list;
-  const scored = list
+  const ingredient = ingredientFilter(query);
+  const eligible = ingredient ? list.filter(ingredient) : list;
+  const scored = eligible
     .map((item) => [item, scoreOf(item, terms, query)])
-    .filter(([, s]) => s.head || s.matched >= 2);
+    .filter(([, s]) => ingredient || s.head || s.matched >= 2);
   if (!scored.length) return [];
   const better = (a, b) => b.matched - a.matched || a.penalty - b.penalty || Number(b.head) - Number(a.head);
   const best = scored.reduce((top, [, s]) => (better(s, top) < 0 ? s : top), scored[0][1]);

@@ -31,6 +31,67 @@ test('GROC-001: a product named after the query word in third place is not that 
   assert.deepEqual(bestCandidates([{ name: 'שריר עגל בננה קפוא' }], 'בננה'), []);
 });
 
+const recipeForms = [
+  { query: 'טורטיות תירס', wrong: 'חטיפי טורטיה תירס אסם 60 גרם', right: 'טורטייה תירס 20%' },
+  { query: 'גרגירי חומוס משומרים', wrong: 'צבר חומוס גרגירים בטבילה', right: 'גרגירי חומוס שלמים במי מלח' },
+  { query: 'גרגירי חומוס משומרים', wrong: 'גרגירי חומוס יבשים 500 גרם', right: 'גרגירי חומוס שלמים בשימורים' },
+  { query: 'גבינת פטה', wrong: 'גבינת חלומי 24%', right: 'גד פֶטָה כבשים 20% 250 גרם' },
+  { query: 'משחת קארי ירוק', wrong: 'רוטב מוכן קארי ירוק', right: 'מחית קארי ירוק' },
+];
+const ingredient = (name, price, extra = {}) => ({
+  name, price, priceBasis: 'unit', pricePerUnit: price * 5, perUnit: 'kg', size: '0.2 kg', inStock: true, ...extra,
+});
+
+async function compareIngredient(query, catalogs) {
+  const stores = Object.entries(catalogs).map(([id, catalog]) => ({
+    id, label: id, search: { maxLimit: 20, run: async ({ query }) => {
+      const items = Array.isArray(catalog) ? catalog : catalog[query] ?? [];
+      return items.map(item => ({ ...item, store: id }));
+    } },
+  }));
+  return compareBasket(stores, { items: [{ query, quantity: 1 }] }, { cache: new SearchCache() });
+}
+
+test('wrong recipe forms stay out of offers and every basket calculation', async () => {
+  for (const { query, wrong } of recipeForms) {
+    const wrongProduct = ingredient(wrong, 6.8, { barcode: '7290011499365' });
+    const out = await compareIngredient(query, { shufersal: [wrongProduct], 'rami-levy': [wrongProduct] });
+    const [line] = out.items;
+    assert.deepEqual(line.offers, { shufersal: null, 'rami-levy': null }, wrong);
+    assert.deepEqual([out.totals.shufersal.total, out.totals['rami-levy'].total, out.comparable.items, out.split.total], [0, 0, 0, 0], wrong);
+    assert.deepEqual([line.identical, line.cheapestStore, line.unitPriceComparison, out.overall], [false, null, undefined, undefined], wrong);
+    assert.deepEqual(out.totals.shufersal.missing, [query]);
+  }
+});
+
+test('eligible recipe forms beat cheaper substitutions and remain priceable', async () => {
+  for (const { query, wrong, right } of recipeForms) {
+    const out = await compareIngredient(query, {
+      shufersal: [ingredient(wrong, 6.8), ingredient(right, 19.9)],
+      'rami-levy': [ingredient(wrong, 12.4)],
+    });
+    const [line] = out.items;
+    assert.equal(line.offers.shufersal.name, right, query);
+    assert.equal(line.offers.shufersal.unrequested, undefined, query);
+    assert.equal(line.offers['rami-levy'], null, query);
+    assert.deepEqual([out.totals.shufersal.total, out.totals['rami-levy'].total, out.comparable.items, out.split.total], [19.9, 0, 0, 19.9], query);
+  }
+});
+
+test('ingredient identity survives search retries and explicitly requesting a snack still works', async () => {
+  const wrap = ingredient('טורטיה תירס 20%', 19.9);
+  const chips = ingredient("צ׳יפס טורטיה תירס", 6.8);
+  const wheat = ingredient('טורטיה מקמח חיטה', 7.9);
+  const out = await compareIngredient('טורטיות תירס', {
+    'rami-levy': { 'טורטיות תירס': [chips], 'טורטיה תירס': [wheat, chips, wrap] },
+  });
+  assert.equal(out.items[0].offers['rami-levy'].name, wrap.name);
+  assert.deepEqual(relevantOnly([chips, wrap], 'חטיפי טורטיה תירס').kept.map(item => item.name), [chips.name, wrap.name]);
+  assert.deepEqual(bestCandidates([ingredient('פיצה עם גבינת פטה', 19.9)], 'פיצה עם גבינת פטה').map(item => item.name), ['פיצה עם גבינת פטה']);
+  assert.deepEqual(relevantOnly([ingredient('גרגירי חומוס שלמים', 9.9)], 'גרגירי חומוס משומרים').kept, []);
+  assert.deepEqual(relevantOnly([ingredient('מחית קארי אדום', 12.9)], 'משחת קארי ירוק').kept, []);
+});
+
 test('GROC-002: water never resolves to glassware, and a six-pack is marked as unrequested', async () => {
   const water = await one('מים 1.5 ליטר');
   assert.equal(water.offers.shufersal, null);

@@ -54,6 +54,10 @@ The combined server writes one JSON line to stderr for each MCP HTTP request and
 
 Rami Levy write acknowledgments report `verification: "unverified"` when a separate checkout read is unavailable. Reuse the original idempotency key and arguments after an interrupted reply. Check the retailer checkout before deciding on a new addition. [Cart verification and retries](server/README.md#rami-levy-cart-retries-and-journal)
 
+## Recipe baskets
+
+Exact ingredient searches for corn tortillas, canned chickpeas, feta and green curry paste check the product form before ranking offers. A store with no matching form contributes a missing item to the comparison. [Basket matching rules](server/README.md#compare_basket)
+
 ## Database and master key
 
 The server keeps people, store accounts, preferences, prices and an audit log in SQLite (`grocery.db` in the `grocery-data` volume). Store sessions, phone numbers and addresses are encrypted with a master key that lives only in `.env` on the server:

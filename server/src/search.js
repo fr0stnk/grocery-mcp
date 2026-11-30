@@ -1,7 +1,7 @@
 import { createLimiter, SearchCache } from './cache.js';
 import { compareItems, StoreError } from './normalize.js';
 import { withTimeout } from './stores.js';
-import { cleanQuery, isAbout, isBabyPorridge, isBabyPorridgeQuery, matchedTerms, queryTerms, stemOf, strongTerms, withoutPackaging } from './match.js';
+import { cleanQuery, ingredientFilter, isAbout, isBabyPorridge, isBabyPorridgeQuery, matchedTerms, queryTerms, stemOf, strongTerms, withoutPackaging } from './match.js';
 
 /** Shared by every request in this process; see cache.js for the freshness rules. */
 export const searchCache = new SearchCache();
@@ -170,6 +170,11 @@ export function relevantOnly(items, query) {
   const terms = queryTerms(query);
   if (!terms.length) return { kept: items, hidden: 0 };
   const foreign = !/[\u0590-\u05FF]/.test(query);
+  const ingredient = foreign ? null : ingredientFilter(query);
+  if (ingredient) {
+    const kept = items.filter(ingredient);
+    return { kept, hidden: items.length - kept.length };
+  }
   const related = (item) => {
     if (!foreign) return matchedTerms(item, terms) > 0;
     const text = `${item.name} ${item.brand ?? ''}`.toLocaleLowerCase();

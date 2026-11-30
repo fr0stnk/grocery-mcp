@@ -32,6 +32,8 @@ Run `npm run test:store-account-status` from `server/` to check selected-account
 
 Run `node --test test/mcp-request-log.test.js test/cutover.test.js` from `server/` to check request diagnostics locally. The tests exercise synthetic HTTP and stdio traffic, dropped connections and request ID matching across a private mTLS relay. For service logs and retention, see [MCP request diagnostics](../deploy/README.md#mcp-request-diagnostics).
 
+Run `node --test test/matching.test.js` from `server/` for recipe ingredient selection, positive controls and checks that incompatible forms stay out of basket totals and comparisons.
+
 ## `set_rami_levy_tokens.py`
 
 On a server with the account page (`GROCERY_ACCOUNT_HTTP`), paste the same **Copy as cURL** there instead. The login is then kept encrypted in the database and takes priority over `.env`.
