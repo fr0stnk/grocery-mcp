@@ -10,7 +10,8 @@ export const SENTINEL_ADD_BASKET_TOOL = {
   title: 'Add a basket to Rami Levy through Pi',
   description: 'Add items to the real Rami Levy cart through Pi. Pass productId and quantity for each offer, and include the offer name to help Pi verify it. ' +
     'A real addition requires idempotency_key. Retry an interrupted request with exactly the same arguments and key. ' +
-    'Use a new key only for an intentional new addition. Use dry_run: true to preview. Confirm the items with the user. No order or payment is submitted.',
+    'A write without separate cart verification is unverified. Use a new key for an intentional addition or the rows marked safeToRetry. ' +
+    'Use dry_run: true to preview. Confirm the items with the user. No order or payment is submitted.',
   inputSchema: {
     ...ADD_BASKET_TOOL.inputSchema,
     properties: {

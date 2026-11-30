@@ -81,13 +81,15 @@ test('a persistent guard blocks central writes on existing connections and keeps
 
   other.prepare("INSERT INTO carts (store_account_id, product_id, quantity, updated_at) VALUES (?, '42', 1, 'fixture')").run(store.id);
   const journal = createCartJournal(other, file);
-  const request = { accountId: store.id, userId: owner.id, operation: 'add_basket_to_cart', key: 'fixture', args: { quantity: 1 } };
-  const response = { content: [{ type: 'text', text: '{"added":1}' }] };
-  assert.deepEqual(await journal.run(request, async observe => {
+  const request = { accountId: store.id, userId: owner.id, operation: 'add_basket_to_cart', key: 'fixture',
+    args: { store: 'rami-levy', items: [{ productId: '42', quantity: 1 }] } };
+  const response = { content: [{ type: 'text', text: '{"store":"rami-levy","requested":1,"results":[{"productId":"42","quantity":1}]}' }] };
+  const recorded = await journal.run(request, async observe => {
     await observe({ '42': 1 }, async () => ({ ok: true, acceptedIds: ['42'], serverTotal: 6 }));
     return response;
-  }), response);
-  assert.deepEqual(await journal.run(request, () => assert.fail('replay must not execute')), response);
+  });
+  assert.equal(JSON.parse(recorded.content[0].text).verification, 'unverified');
+  assert.deepEqual(await journal.run(request, () => assert.fail('replay must not execute')), recorded);
   assert.equal(other.prepare('SELECT status FROM cart_syncs').get().status, 'completed');
 
   const status = command('status', file);

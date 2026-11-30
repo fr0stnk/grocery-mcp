@@ -1,7 +1,8 @@
 import { StoreError } from './normalize.js';
 import { packsFor } from './basket.js';
 import { searchCache, searchStore, storeSearchPrefix } from './search.js';
-import { KEY_SCHEMA, requestKey } from './cart-args.js';
+import { fitsRamiCartPrecision, KEY_SCHEMA, requestKey } from './cart-args.js';
+import { describeRamiWrite } from './rami-cart-confirmation.js';
 
 const MAX_ITEMS = 60;
 const SHUFERSAL_MAX_QUANTITY = 30;
@@ -16,8 +17,9 @@ export const ADD_BASKET_TOOL = {
     '(Shufersal in 0.5 kg steps), and packs and units take whole numbers: for a compare_basket offer with packs (Shufersal packaged produce), pass packs, not kilograms; ' +
     'and Rami Levy names and prices come from the server\'s own search results rather than the request ' +
     '(a Rami Levy product outside recent results is looked up by its name, and refused as PRODUCT_NOT_VERIFIED if not found). ' +
-    'Each item gets a status (added, would-add or rejected); complete is false when anything was rejected. Quantities are added to what is ' +
-    'already in the cart. Use dry_run: true to preview. For a Rami Levy addition use the same idempotency_key on retries and a new key for an intentional new addition. ' +
+    'Each item gets a status (added, would-add, rejected or unverified). A real Rami Levy write is complete only after separate cart verification. ' +
+    'Quantities are added to what is already in the cart. Use dry_run: true to preview. Always supply an idempotency_key for a Rami Levy addition and reuse ' +
+    'the same key and arguments after a lost response. To retry rejected lines, use only those marked safeToRetry and a new key. ' +
     'Nothing is ordered or paid. Show the user the list and store before calling.',
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   inputSchema: {
@@ -117,36 +119,45 @@ async function checkShufersal(store, it, cache) {
  * saw it (price history, two days), otherwise by that name or the caller's.
  */
 async function ramiProduct(store, it, cache, history) {
-  const known = await lookup(store, it.productId, cache);
-  if (known) return known;
+  const known = cache.findFresh(product => product.store === store.id && product.productId === it.productId, storeSearchPrefix(store));
+  if (known) return { product: known.item, fetchedAt: known.fetchedAt };
   const seen = history ? await history.lastSeen(store.id, it.productId).catch(() => null) : null;
   const queries = [seen?.barcode, it.name, seen?.name].filter(Boolean);
   if (!queries.length) return null;
-  try {
-    for (const q of [...new Set(queries)]) {
+  let stale;
+  let failed = false;
+  for (const q of [...new Set(queries)]) {
+    try {
       const hit = await searchStore(store, q, { cache });
       const found = hit.value.find((x) => x.store === store.id && x.productId === it.productId);
-      if (found) return found;
+      if (hit.stale) stale = { stale: true, fetchedAt: hit.fetchedAt };
+      else if (found) return { product: found, fetchedAt: hit.fetchedAt };
+    } catch {
+      failed = true;
     }
-    return null;
-  } catch {
-    return undefined;
   }
+  return stale ?? (failed ? undefined : null);
 }
 
 async function checkRamiLevy(store, it, cache, history) {
-  const product = await ramiProduct(store, it, cache, history);
-  if (product === undefined) return reject(it, 'STORE_UNAVAILABLE', 'Rami Levy could not be searched to check this product');
+  const found = await ramiProduct(store, it, cache, history);
+  const product = found?.product;
+  const ageMs = found ? Math.max(0, cache.now() - Date.parse(found.fetchedAt)) : undefined;
+  const catalog = found ? { catalogAgeMs: ageMs, catalogStock: found.stale ? 'stale' : product.inStock === true ? 'in_stock' :
+    product.listedAtBranch === false ? 'not_listed' : product.inStock === false ? 'out_of_stock' : 'unknown',
+  listedAtBranch: product?.listedAtBranch ?? null } : {};
+  if (found === undefined || found?.stale) return { ...reject(it, 'STORE_UNAVAILABLE', 'Rami Levy could not be searched to check this product'), ...catalog };
   if (!product) {
     return reject(it, 'PRODUCT_NOT_VERIFIED', it.name
       ? `${it.productId} was not found when searching Rami Levy by name; search for the product and use a productId from the results`
       : `${it.productId} has not been seen in searches through this server in the last two days; search for it first, or pass its name so it can be looked up`);
   }
-  if (product.inStock === false) return reject(it, 'OUT_OF_STOCK', `${product.name} is not sold at this branch`);
+  if (product.inStock === false) return { ...reject(it, 'OUT_OF_STOCK', `${product.name} is not sold at this branch`), ...catalog };
+  if (!fitsRamiCartPrecision(it.quantity)) return { ...reject(it, 'INVALID_QUANTITY', 'Rami Levy cart quantities have at most two decimal places'), ...catalog };
   const basis = product.priceBasis ?? 'unit';
-  if (basis === 'unit' && !Number.isInteger(it.quantity)) return reject(it, 'INVALID_QUANTITY', 'this product is sold by unit; use a whole number');
+  if (basis === 'unit' && !Number.isInteger(it.quantity)) return { ...reject(it, 'INVALID_QUANTITY', 'this product is sold by unit; use a whole number'), ...catalog };
   const changed = it.price != null && Math.abs(it.price - product.price) >= 0.005 ? { priceChanged: { requested: it.price, current: product.price } } : {};
-  return { ...it, name: product.name, price: product.price, priceBasis: basis, priceSource: 'server', ...changed };
+  return { ...it, name: product.name, price: product.price, priceBasis: basis, priceSource: 'server', ...catalog, ...changed };
 }
 
 /** Raises a product already in the Shufersal cart by the requested quantity, then checks the cart. */
@@ -192,11 +203,15 @@ export async function addBasketToCart(stores, args = {}, { cache = searchCache, 
   const valid = checked.filter((c) => c.status !== 'rejected');
   const describe = (c, status) => ({
     productId: c.productId, name: c.name, quantity: c.quantity, price: c.price, priceSource: c.priceSource, status,
+    ...(store.id === 'rami-levy' && { priceBasis: c.priceBasis, catalogStock: c.catalogStock, catalogAgeMs: c.catalogAgeMs, listedAtBranch: c.listedAtBranch }),
     ...(c.packWeightKg ? { priceBasis: 'package', priceEstimated: true, packWeightKg: c.packWeightKg, pricePerKg: c.pricePerKg, estimatedTotal: Math.round(c.quantity * c.price * 100) / 100 } : {}),
     ...(c.priceChanged ? { priceChanged: c.priceChanged } : {}),
   });
 
-  if (dryRun || !valid.length) return summary(store.id, dryRun, checked.map((c) => (c.status === 'rejected' ? c : describe(c, dryRun ? 'would-add' : 'not-attempted'))));
+  if (dryRun || !valid.length) {
+    const result = summary(store.id, dryRun, checked.map((c) => (c.status === 'rejected' ? c : describe(c, 'would-add'))));
+    return dryRun || store.id !== 'rami-levy' ? result : describeRamiWrite(result, ADD_BASKET_TOOL.name, args);
+  }
 
   if (store.id === 'shufersal') {
     // The adapter adds the whole checked list in one request.
@@ -227,7 +242,11 @@ export async function addBasketToCart(stores, args = {}, { cache = searchCache, 
 
   // Rami Levy adds the whole checked list with one cart sync.
   const call = callRamiCart ?? ((operation, input) => store.callTool(operation, input));
-  const result = await call('rami_levy_add_items', { items: valid.map((c) => ({ productId: c.productId, name: c.name, price: c.price, qty: c.quantity })) });
+  const preparation = checked.map(({ productId, quantity, price, priceBasis, catalogStock, catalogAgeMs, listedAtBranch, status, code }) =>
+    ({ productId, quantity, price, priceBasis, catalogStock, catalogAgeMs, listedAtBranch, status, code }));
+  const result = await call('rami_levy_add_items', {
+    items: valid.map((c) => ({ productId: c.productId, name: c.name, price: c.price, qty: c.quantity })),
+  }, preparation);
   const body = parseText(result);
   const refused = new Set(body?.reason === 'items_rejected' && Array.isArray(body.rejected) ? body.rejected.map((r) => String(r.productId)) : []);
   if (result.isError || (body?.ok !== true && !refused.size)) {
@@ -236,7 +255,9 @@ export async function addBasketToCart(stores, args = {}, { cache = searchCache, 
   }
   const out = checked.map((c) => {
     if (c.status === 'rejected') return c;
-    return refused.has(c.productId) ? { ...describe(c, 'rejected'), code: 'STORE_REJECTED', message: 'Rami Levy refused this product' } : describe(c, 'added');
+    return { ...describe(c, 'unverified'), ...(Array.isArray(body?.rejected) && { writeReportedAccepted: !refused.has(c.productId) }) };
   });
-  return { ...summary(store.id, false, out), ...(body?.resetAfterOrder ? { resetAfterOrder: body.resetAfterOrder } : {}), serverTotal: body?.serverTotal ?? null };
+  const pending = { ...summary(store.id, false, out), ...(body?.resetAfterOrder ? { resetAfterOrder: body.resetAfterOrder } : {}), serverTotal: body?.serverTotal ?? null };
+  // The journal converts the pending lines after the adapter has finished.
+  return callRamiCart ? pending : describeRamiWrite(pending, ADD_BASKET_TOOL.name, args);
 }

@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { StoreError } from './normalize.js';
+import { alignRamiCart, checkRamiCartBaseline, checkRamiCartContext, readRamiCartSnapshot } from './rami-cart-confirmation.js';
 
 const HANDLERS = {
   rami_levy_add_item: 'addItem',
@@ -69,8 +70,26 @@ export async function executeRamiCart(store, operation, args, observeSync, load 
       userAgent: env.RAMI_LEVY_USER_AGENT, cookie: env.RAMI_LEVY_COOKIE, store: env.RAMI_LEVY_STORE || '412',
     });
     const sync = client.syncCart.bind(client);
-    client.syncCart = (items) => observeSync(items, () => sync(items));
-    return safeRamiResult(await ramiLevyToolHandlers(cart, client)[HANDLERS[operation]](args), operation, args);
+    const read = client.readCartSnapshot?.bind(client);
+    const localBefore = read ? cart.snapshot() : [];
+    const observation = {};
+    let candidates;
+    client.syncCart = async (items) => {
+      if (read) {
+        candidates = [...localBefore, ...cart.snapshot()];
+        const context = await client.cartReadContext?.(store.storeAccountId);
+        checkRamiCartContext(context, store.storeAccountId, env.RAMI_LEVY_STORE || '412');
+        observation.before = await readRamiCartSnapshot(read, context);
+        if (observation.before) checkRamiCartBaseline(observation.before, localBefore);
+        const reply = await observeSync(items, () => sync(items, context), observation);
+        if (reply?.ok) observation.after = await readRamiCartSnapshot(read, context).catch(() => null);
+        return reply;
+      }
+      return observeSync(items, () => sync(items), observation);
+    };
+    const result = await ramiLevyToolHandlers(cart, client)[HANDLERS[operation]](args);
+    if (observation.before && observation.after) observation.mirrorReady = alignRamiCart(cart, candidates, observation.after);
+    return safeRamiResult(result, operation, args);
   } finally {
     cart?.close();
   }

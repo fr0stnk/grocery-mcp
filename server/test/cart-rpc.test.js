@@ -140,12 +140,14 @@ test('Sentinel retries an interrupted Pi reply through the existing cart journal
   assert.equal(db.prepare('SELECT count(*) AS count FROM cart_syncs').get().count, 0);
   assert.equal(body(await call(sentinel, tool, addition)).error.code, 'CART_SYNC_UNCONFIRMED');
   assert.equal(quantity, 1);
-  assert.equal(body(droppedResult).serverTotal, 6);
+  assert.equal(body(droppedResult).serverTotal, null);
+  assert.equal(body(droppedResult).totals.writeReportedCartSubtotal, 6);
+  assert.equal(body(droppedResult).verification, 'unverified');
   assert.deepEqual(await call(sentinel, tool, addition), droppedResult);
   assert.equal(body(await call(sentinel, tool, { ...addition, items: [{ ...item, quantity: 2 }] })).error.code, 'IDEMPOTENCY_KEY_CONFLICT');
   assert.equal(quantity, 1);
   assert.equal(sends, 1);
   assert.deepEqual(db.prepare('SELECT status, server_total FROM cart_syncs').all().map(r => ({ ...r })), [
-    { status: 'completed', server_total: 6 },
+    { status: 'completed', server_total: null },
   ]);
 });

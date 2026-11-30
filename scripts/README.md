@@ -155,6 +155,8 @@ On any failure it restores the backups and the previous commit and restarts the 
 
 The backup job uses Sentinel's SQLite data volume. With the optional cart route enabled, the Rami Levy cart and its sync journal live on Pi. See the [two-host deployment guide](../deploy/README.md#private-sentinel-and-pi-deployment).
 
+Run `node --test test/rami-cart-confirmation.test.js test/cart-syncs.test.js test/cart-rpc.test.js` from `server/` to check Rami Levy write verification and idempotency with synthetic carts and temporary SQLite. [Cart diagnostics](../deploy/README.md#mcp-request-diagnostics)
+
 For an authenticated cutover rehearsal, assign the candidate its own SQLite volume and backup project. The store executor, credentials and cart journal on Pi stay outside the Sentinel archive. See the [cutover backend setup](../deploy/README.md#authenticated-cutover-backend).
 
 With store account routing enabled, preserve the Pi account directories alongside the guarded Pi database. Sentinel's archive retains selections. Take paired snapshots before moving to schema 4 so the [schema-3 rollback](../deploy/README.md#store-account-routing) has compatible inputs.

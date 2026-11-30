@@ -1,5 +1,5 @@
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import { beginMcpRequest, mcpRequestLogEnabled } from './mcp-request-log.js';
+import { beginMcpRequest, mcpRequestLogEnabled, withMcpRequestId } from './mcp-request-log.js';
 
 export function createLoggedStdio(ingress, { input = process.stdin, output = process.stdout, requestLog } = {}) {
   const transport = new StdioServerTransport(input, output);
@@ -34,7 +34,7 @@ export function createLoggedStdio(ingress, { input = process.stdin, output = pro
       }
       pending.get(message.id)?.finish({ reason: 'superseded' });
       pending.set(message.id, trace);
-      onMessage?.(message, ...extra);
+      withMcpRequestId(trace.id, () => onMessage?.(message, ...extra));
     };
     transport.onerror = error => {
       const trace = beginMcpRequest(ingress, 'stdio', requestLog, undefined, readStarted);

@@ -34,6 +34,7 @@ import { PriceHistory, startTracker } from './history.js';
 import { recordSearchesWith, searchStore } from './search.js';
 import { parseListen, startHttpServer } from './http.js';
 import { createLoggedStdio } from './mcp-stdio-log.js';
+import { withMcpRequestId } from './mcp-request-log.js';
 import { withTimeout } from './stores.js';
 import { BUILD, FULL_VERSION } from './version.js';
 
@@ -226,7 +227,8 @@ if (peer) {
   if (!people || !cartJournal) throw new Error('The private Pi peer needs the cart journal database');
   const dispatch = storeBindings ? createPiStoreRouter({ bindings: storeBindings, history, readOnly }) :
     createPiPeerDispatcher({ db: people.db, stores, members, cartJournal, delivery, monitor, history, readOnly });
-  await startPeer(peer, request => (personalShufersal?.operations.get(request?.op) ?? dispatch)(request));
+  await startPeer(peer, request => withMcpRequestId(request?.requestId,
+    () => (personalShufersal?.operations.get(request?.op) ?? dispatch)(request)));
   if (personalShufersal) await startPiShufersalLogin({ origin: loginOrigin, port: loginPort, submit: personalShufersal.submit });
 }
 if (httpListen) {

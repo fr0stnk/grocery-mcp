@@ -28,6 +28,8 @@ Pi's `grocery-http` and Sentinel's `sentinel` Compose services send structured M
 
 Set `GROCERY_MCP_REQUEST_LOG=0` in the relevant project's environment to disable diagnostics on that service. To disable them on both sides, set it on both hosts. The stdio launcher and bridge write to the invoking client's stderr, whose retention is controlled by that client. The documented `docker compose run --rm` launcher removes the one-shot container and its Docker logs when it exits. [Fields and timing](../server/README.md#mcp-request-diagnostics)
 
+Pi cart logs use `event: "rami_cart_sync"` and share the authenticated MCP `request_id`. The journal's `operation_id` stays the same across replays. The record includes the adapter commit, write and verification outcomes, elapsed time, separate totals and up to 100 numeric product IDs with safe quantity and stock evidence. HTTP status and reason fields contain only values surfaced by the adapter. Its successful sync interface currently omits HTTP status and the retailer's business status. Logs exclude account references, product names, addresses and raw request or response bodies. The same switch controls these records.
+
 ## Private Sentinel and Pi deployment
 
 Run these from separate clean checkouts on each host. Keep their environment files outside Git. Both projects use the combined CI image published for amd64 and arm64. Replace the example with the same published `sha-<commit>` tag or `@sha256:<digest>` on both hosts. Record the image index digest and the manifest digest for each host's architecture with `docker buildx imagetools inspect <image>`.

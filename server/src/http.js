@@ -1,7 +1,7 @@
 import http from 'node:http';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { AuthError, bearerToken, challenge, protectedResourceMetadata } from './auth.js';
-import { beginMcpRequest } from './mcp-request-log.js';
+import { beginMcpRequest, withMcpRequestId } from './mcp-request-log.js';
 import { BUILD } from './version.js';
 
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
@@ -143,7 +143,7 @@ export function startHttpServer({ host, port, path = '/mcp', makeServer, log = (
         server.close().catch(() => {});
       });
       await server.connect(transport);
-      await transport.handleRequest(req, res, body);
+      await withMcpRequestId(trace?.id, () => transport.handleRequest(req, res, body));
     } catch (error) {
       reason = 'server_error';
       log('MCP request failed');

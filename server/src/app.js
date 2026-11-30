@@ -38,7 +38,9 @@ export function buildInstructions(stores, { readOnly, catalogOnly = false, remot
 /** Adapter tools only this server may call; a model must never be offered them (they take passwords). */
 export const HOST_ONLY_TOOLS = new Set(['login_with_password']);
 const textResult = (body) => ({ content: [{ type: 'text', text: JSON.stringify(body, null, 2) }] });
-const SYNC_NOTE = ' If the store confirmation is unavailable, CART_SYNC_UNKNOWN means the store may have applied the request.';
+const SYNC_NOTE = ' Separate cart verification is required for complete:true. unverified or CART_SYNC_UNKNOWN means the change may have applied. ' +
+  'Reload the retailer checkout to inspect it. Retry only rows marked safeToRetry; reuse the original key and arguments to recover a lost reply.';
+const RAMI_WRITE_DESCRIPTION = /Returns cartTotal \(local estimate\)[\s\S]*$/;
 
 export function forwardedTools(stores, { readOnly }) {
   const routes = new Map();
@@ -51,7 +53,7 @@ export function forwardedTools(stores, { readOnly }) {
       const keyed = mutation && RAMI_ADDS.has(tool.name);
       const originalDescription = store.descriptions?.[tool.name] ?? tool.description ?? '';
       const description = mutation
-        ? originalDescription.replace('ok:false with a transport reason means nothing changed. ', '')
+        ? originalDescription.replace(RAMI_WRITE_DESCRIPTION, '').replace('ok:false with a transport reason means nothing changed. ', '')
         : originalDescription;
       routes.set(store.exposedName(tool.name), {
         store,
@@ -153,7 +155,8 @@ export function createGroceryToolHandlers(stores, {
   const runCart = (store, operation, key, args, run) => {
     if (!cartJournal || !store?.storeAccountId) throw cartJournalUnavailable();
     return cartJournal.run({ accountId: store.storeAccountId, userId, operation, key, args }, (observeSync) =>
-      run((name, input) => cartExecutor(store, name, input, observeSync)));
+      run((name, input, preparation) => cartExecutor(store, name, input,
+        (items, send, observation) => observeSync(items, send, observation, preparation))));
   };
 
   async function callOwn(name, args, own) {
@@ -192,7 +195,8 @@ export function createGroceryToolHandlers(stores, {
           return response;
         }
         const summary = describeCall(name, result);
-        record({ tool: name, store: typeof args.store === 'string' ? args.store : null, outcome: 'ok', durationMs: Date.now() - started, details: summary });
+        record({ tool: name, store: typeof args.store === 'string' ? args.store : null, outcome: result.verification ?? 'ok',
+          durationMs: Date.now() - started, details: summary });
         void refreshMissingTools();
         return response;
       } catch (error) {
@@ -224,7 +228,8 @@ export function createGroceryToolHandlers(stores, {
       const body = (result.content ?? []).filter((c) => c.type === 'text').map((c) => c.text).join('\n');
       const failed = result.isError || /"ok"\s*:\s*false/.test(body);
       if (failed) monitor.observe(route.store.id, false, body);
-      const outcome = mutation && result.isError ? cartJson(result).error?.code ?? 'STORE_ERROR' : failed ? 'STORE_ERROR' : 'ok';
+      const cart = mutation ? cartJson(result) : null;
+      const outcome = cart?.error?.code ?? cart?.verification ?? (failed ? 'STORE_ERROR' : 'ok');
       record({ tool: name, store: route.store.id, outcome, durationMs: Date.now() - started });
       return result;
     } catch (error) {

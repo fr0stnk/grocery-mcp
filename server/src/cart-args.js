@@ -8,6 +8,7 @@ export const KEY_SCHEMA = {
 const DIRECT_ADDS = ['rami_levy_add_item', 'rami_levy_add_items', 'rami_levy_reorder_from_history'];
 export const RAMI_ADDS = new Set(DIRECT_ADDS);
 export const RAMI_CART_WRITES = new Set([...DIRECT_ADDS, 'rami_levy_remove_item', 'rami_levy_clear_cart']);
+export const fitsRamiCartPrecision = qty => Math.abs(Math.round(qty * 100) - qty * 100) < 1e-8;
 
 const invalid = (message) => new StoreError(message, 'INVALID_ARGUMENT');
 
@@ -27,6 +28,7 @@ function item(value) {
       !Number.isFinite(price) || price < 0 || !Number.isFinite(qty) || qty <= 0) {
     throw invalid('items require a productId, name, nonnegative price and positive qty');
   }
+  if (!fitsRamiCartPrecision(qty)) throw new StoreError('Rami Levy cart quantities have at most two decimal places.', 'INVALID_QUANTITY');
   return { productId, name, price, qty };
 }
 

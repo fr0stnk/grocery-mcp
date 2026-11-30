@@ -10,6 +10,7 @@ import { openDatabase } from '../src/db/database.js';
 import { ensureEnvironmentStoreAccount, ensureLocalOwner } from '../src/db/people.js';
 import { PriceHistory } from '../src/history.js';
 import { startHttpServer } from '../src/http.js';
+import { currentMcpRequestId, withMcpRequestId } from '../src/mcp-request-log.js';
 import { createPeerClient, readPeerConfig, startPeer } from '../src/peer.js';
 import { startSentinelPeer } from '../src/sentinel.js';
 import { credentials } from './fixtures/peer-tls.js';
@@ -110,6 +111,7 @@ test('signed-in MCP relay routes central preferences and the legacy store catalo
     member(place, 'limited', 'shopper', [scopes[rami]]);
   }
   let sends = 0;
+  const cartRequestIds = [];
   const item = { productId: '42', name: 'חלב', price: 6 };
   const stores = [rami, shuf].map(store => {
     const prefix = store === rami ? 'rami_levy_' : 'shufersal_';
@@ -131,6 +133,7 @@ test('signed-in MCP relay routes central preferences and the legacy store catalo
   const piDispatch = createPiPeerDispatcher({
     db, stores, members, cartJournal: createCartJournal(db, file), delivery: async () => null,
     cartExecutor: async (_store, _operation, _args, observe) => {
+      cartRequestIds.push(currentMcpRequestId());
       const reply = await observe({ '42': 1 }, async () => {
         sends++;
         return { ok: true, acceptedIds: ['42'], serverTotal: 6 };
@@ -138,7 +141,8 @@ test('signed-in MCP relay routes central preferences and the legacy store catalo
       return text(reply);
     },
   });
-  const piPeer = await startPeer({ ...pi, host, port: 0, peer: host, peerFingerprint: sentinel.fingerprint }, piDispatch);
+  const piPeer = await startPeer({ ...pi, host, port: 0, peer: host, peerFingerprint: sentinel.fingerprint },
+    request => withMcpRequestId(request?.requestId, () => piDispatch(request)));
   t.after(() => close(piPeer));
   const requestPi = createPeerClient({ ...sentinel, peer: host, remotePort: piPeer.address().port, peerFingerprint: pi.fingerprint });
   const ingressLog = [];
@@ -197,11 +201,12 @@ test('signed-in MCP relay routes central preferences and the legacy store catalo
   assert.ok(!(await call('shopper', 'remove_preference', { name: 'milk' })).isError);
   const args = { store: rami, items: [item], idempotency_key: 'relay-key' };
   const added = await call('shopper', add, args);
-  assert.equal(body(added).added, 1);
+  assert.equal(body(added).verification, 'unverified');
+  assert.deepEqual(cartRequestIds, [JSON.parse(ingressLog.at(-1)).request_id]);
   assert.deepEqual(await call('shopper', add, args), added);
   assert.equal(sends, 1);
   assert.equal(db.prepare('SELECT user_id FROM cart_syncs').get().user_id, 'shopper');
-  assert.equal(body(await call('shopper', add, { ...args, idempotency_key: undefined })).added, 1);
+  assert.equal(body(await call('shopper', add, { ...args, idempotency_key: undefined })).verification, 'unverified');
   assert.equal(sends, 2);
   db.prepare("UPDATE store_access SET role='viewer' WHERE user_id='shopper' AND store_account_id=?").run(scopes[rami]);
   assert.equal(body(await call('shopper', add, args)).error.code, 'FORBIDDEN');

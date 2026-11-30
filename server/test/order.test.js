@@ -67,6 +67,29 @@ test('Shufersal sends only checked items, in one bulk call', async () => {
   assert.equal(down.results[0].code, 'STORE_UNAVAILABLE');
 });
 
+test('Shufersal keeps six remotely read cart positions, pack quantities and checkout totals', async () => {
+  const codes = ['P_50001', 'P_50002', 'P_50003', 'P_50004', 'P_50005', 'P_50006'];
+  const cache = new SearchCache();
+  await seed(cache, 'shufersal', 'control', codes.map((code, i) => product('shufersal', code, i === 0 ?
+    { sellingMethod: 'BY_PACKAGE', priceBasis: 'package', packWeightKg: 0.3, packPrice: 4.5 } : {})));
+  let remote;
+  const store = fakeStore('shufersal', { respond: (tool, args) => {
+    if (tool === 'view_cart') return text(remote);
+    assert.equal(tool, 'add_to_cart');
+    remote = { products: args.items.map(({ code, quantity }) => ({ code, quantity })),
+      subtotal: 90.90, discounts: 1, deliveryFee: 35.90, total: 126.80 };
+    return text({ lines: remote.products.map(({ code }) => ({ code, status: 'added' })) });
+  } });
+  const added = await addBasketToCart([store], { store: 'shufersal', items: codes.map((productId, i) => ({
+    productId, quantity: i === 0 ? 2 : 1,
+  })) }, { cache });
+  assert.deepEqual([added.added, added.complete, added.verification], [6, true, undefined]);
+  assert.deepEqual([added.results[0].priceBasis, added.results[0].quantity, added.results[0].estimatedTotal], ['package', 2, 9]);
+  const readback = JSON.parse((await store.callTool('view_cart', {})).content[0].text);
+  assert.deepEqual(readback.products, codes.map((code, i) => ({ code, quantity: i === 0 ? 2 : 1 })));
+  assert.deepEqual([readback.subtotal, readback.discounts, readback.deliveryFee, readback.total], [90.90, 1, 35.90, 126.80]);
+});
+
 test('Shufersal raises a product already in the cart instead of reporting it added unchanged', async () => {
   const cache = new SearchCache();
   await seed(cache, 'shufersal', 'חלב', [product('shufersal', 'P_4131074'), product('shufersal', 'P_7290102398065'), product('shufersal', 'P_5')]);
@@ -112,10 +135,10 @@ test('Rami Levy adds every checked product in one call, with the server\'s own n
   ] }]]);
   assert.deepEqual(out.results[0].priceChanged, { requested: 12, current: 14.9 });
   assert.deepEqual(out.results.map((r) => r.status === 'rejected' ? r.code : `${r.status}:${r.priceSource}`), [
-    'added:server', 'STORE_REJECTED', 'OUT_OF_STOCK', 'INVALID_QUANTITY', 'added:server', 'PRODUCT_NOT_VERIFIED', 'PRODUCT_NOT_VERIFIED',
+    'unverified:server', 'unverified:server', 'OUT_OF_STOCK', 'INVALID_QUANTITY', 'unverified:server', 'PRODUCT_NOT_VERIFIED', 'PRODUCT_NOT_VERIFIED',
   ]);
   assert.deepEqual(out.results[4].priceChanged, { requested: 5, current: 5.5 }, 'a product found by name is priced by the server');
-  assert.deepEqual([out.requested, out.added, out.rejected, out.complete, out.serverTotal], [7, 2, 5, false, 34.8]);
+  assert.deepEqual([out.requested, out.added, out.rejected, out.complete, out.serverTotal, out.totals.writeReportedCartSubtotal], [7, 0, 4, false, null, 34.8]);
 });
 
 test('Rami Levy reports a failed sync as a store error, and dry runs change nothing', async () => {
@@ -130,7 +153,7 @@ test('Rami Levy reports a failed sync as a store error, and dry runs change noth
 
   const fine = fakeStore('rami-levy', { respond: () => text({ ok: true, serverTotal: 3, resetAfterOrder: { orderId: 5 } }) });
   const done = await addBasketToCart([fine], { store: 'rami-levy', items }, { cache: await seeded() });
-  assert.deepEqual([fine.calls.length, done.added, done.complete, done.resetAfterOrder.orderId], [1, 3, true, 5]);
+  assert.deepEqual([fine.calls.length, done.added, done.complete, done.resetAfterOrder.orderId], [1, 0, false, 5]);
 
   const preview = fakeStore('rami-levy');
   const dry = await addBasketToCart([preview], { store: 'rami-levy', items, dry_run: true }, { cache: await seeded() });

@@ -52,6 +52,8 @@ The named volumes preserve the Rami Levy basket, the Shufersal session and produ
 
 The combined server writes one JSON line to stderr for each MCP HTTP request and each incoming stdio request or notification. Match the response's `x-grocery-request-id` to its log entry to diagnose handshake, authorization and tool errors. Set `GROCERY_MCP_REQUEST_LOG=0` in the service environment to turn off these lines and the response header. [Fields and timing](server/README.md#mcp-request-diagnostics)
 
+Rami Levy write acknowledgments report `verification: "unverified"` when a separate checkout read is unavailable. Reuse the original idempotency key and arguments after an interrupted reply. Check the retailer checkout before deciding on a new addition. [Cart verification and retries](server/README.md#rami-levy-cart-retries-and-journal)
+
 ## Database and master key
 
 The server keeps people, store accounts, preferences, prices and an audit log in SQLite (`grocery.db` in the `grocery-data` volume). Store sessions, phone numbers and addresses are encrypted with a master key that lives only in `.env` on the server:

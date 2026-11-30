@@ -14,7 +14,7 @@ import { databaseFile, openDatabase } from './db/database.js';
 import { DbPreferenceStore } from './db/preferences.js';
 import { PriceHistory } from './history.js';
 import { startHttpServer } from './http.js';
-import { logSentinelDispatch, mcpRequestLogEnabled } from './mcp-request-log.js';
+import { currentMcpRequestId, logSentinelDispatch, mcpRequestLogEnabled } from './mcp-request-log.js';
 import { createPeerClient, readPeerConfig, startPeer } from './peer.js';
 import { createShufersalPermitVerifier } from './sentinel-shufersal.js';
 import { LOGIN_OPERATIONS, personalShufersalEnabled } from './shufersal-login-contract.js';
@@ -82,7 +82,11 @@ export async function startSentinelPeer({ file, peer, requestPi = createPeerClie
     if (personalShufersal && !accountRouting) throw new Error('Personal Shufersal requires Sentinel store routing');
     const authorizeLogin = personalShufersal ? createShufersalPermitVerifier(db) : null;
     const accountOrigin = accountRouting ? configuredAccountOrigin(env.GROCERY_PERSONAL_ACCOUNT_ORIGIN) : null;
-    const dispatchTools = createSentinelPeerDispatcher({ db, history, requestPi, accountRouting, accountOrigin, personalShufersal, now });
+    const correlatedPi = request => {
+      const requestId = currentMcpRequestId();
+      return requestPi(requestId && request.op === 'call' ? { ...request, requestId } : request);
+    };
+    const dispatchTools = createSentinelPeerDispatcher({ db, history, requestPi: correlatedPi, accountRouting, accountOrigin, personalShufersal, now });
     const traceOptions = { enabled: mcpRequestLogEnabled(env), ...requestLog };
     const server = await startPeer(peer, request => {
       if (authorizeLogin && request?.op === LOGIN_OPERATIONS.authorize) return authorizeLogin(request);

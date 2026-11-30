@@ -301,8 +301,9 @@ export function normalizeShufersalRaw(results) {
 /** Rami Levy's public catalog API: { data: [{ id, barcode, name, price: { price }, prop: { by_kilo }, sale: [...], available_in: [branch ids] }] }. */
 export function normalizeRamiCatalog(data, { branch } = {}) {
   if (!data || !Array.isArray(data.data)) throw new StoreError('rami-levy: catalog response has no data array');
-  return data.data.map((p) =>
-    item('rami-levy', {
+  return data.data.map((p) => {
+    const listedAtBranch = branch && Array.isArray(p.available_in) ? p.available_in.map(String).includes(String(branch)) : null;
+    return { ...item('rami-levy', {
       productId: p.id,
       barcode: barcodeOf(p.barcode),
       name: p.name,
@@ -310,9 +311,9 @@ export function normalizeRamiCatalog(data, { branch } = {}) {
       byWeight: Number(p.prop?.by_kilo) === 1,
       pricedPerKg: true,
       promotions: parsePromotions(p.sale),
-      inStock: branch && Array.isArray(p.available_in) ? p.available_in.map(String).includes(String(branch)) : null,
-    }),
-  );
+      inStock: listedAtBranch === false ? false : null,
+    }), listedAtBranch };
+  });
 }
 
 /** Cheapest per liter or kilogram first, then by price; items without a price go last. */

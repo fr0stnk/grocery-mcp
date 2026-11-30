@@ -19,7 +19,8 @@ export const BASKET_TOOL = {
     '(translate Russian or English) with a quantity; optionally pin an exact product with a barcode from earlier results. ' +
     'Sizes, counts, egg grades and percentages in the query (1 ליטר, 12, L, 3%) must hold; a store with no such product lists the item as missing. ' +
     'Of the products that name what was asked for, the tool picks one with the same barcode in every store when one exists (identical: true); otherwise each store\'s ' +
-    'closest in-stock match (identical: false, so say the products differ). Variants the query does not mention (Diet, Zero, flavoured, frozen, wholegrain, a six-pack) ' +
+    'closest eligible catalog match (identical: false, so say the products differ). Rami Levy listedAtBranch describes assortment, and inStock:null means stock is unknown. ' +
+    'Treat the resulting price as a catalog estimate for these offers. Variants the query does not mention (Diet, Zero, flavoured, frozen, wholegrain, a six-pack) ' +
     'are avoided; when a store has only such a product it is marked unrequested, so ask the user before treating it as the item. Rami Levy multi-buy promotions are applied when the quantity qualifies; ' +
     'club-only offers are listed but not applied. Returns per-store totals with missing items, a fair comparison over items both stores have like for like, ' +
     'and the total if each item is bought where it is cheaper. To answer "which store is cheaper", use overall: comparable (the strict like-for-like part) plus items ' +
@@ -350,6 +351,7 @@ function offer(match, quantity) {
     name: match.name,
     price: match.price,
     priceBasis: match.priceBasis ?? 'unit',
+    ...(match.store === 'rami-levy' ? { inStock: match.inStock ?? null, listedAtBranch: match.listedAtBranch ?? null } : {}),
     ...(match.priceEstimated ? { priceEstimated: true } : {}),
     ...(match.barcodeInferred ? { barcodeInferred: true } : {}),
     ...(match.size ? { size: match.size } : {}),

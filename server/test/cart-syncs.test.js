@@ -30,6 +30,9 @@ const item = { productId: '42', name: 'חלב', price: 6 };
 const added = (idempotency_key, values = {}) => ({ ...item, ...values, idempotency_key });
 const body = (r) => JSON.parse(r.content[0].text);
 const text = (value) => ({ content: [{ type: 'text', text: JSON.stringify(value) }] });
+const snapshot = (quantities, productSubtotal = null) => ({
+  rows: new Map(), quantities, available: quantities, productSubtotal,
+});
 const deferred = () => Promise.withResolvers();
 
 async function fixture(t) {
@@ -82,10 +85,12 @@ async function fixture(t) {
     for (const i of addedItems) cart.set(i.productId, (cart.get(i.productId) ?? 0) + i.qty);
     if (operation === REMOVE && !cart.delete(args.productId)) return text({ ok: false, reason: 'not_in_cart', productId: args.productId });
     if (operation === CLEAR) cart.clear();
-    const reply = await observeSync(Object.fromEntries(cart), () => send(Object.fromEntries(cart)));
+    const observation = { before: snapshot(accountCart), mirrorReady: true };
+    const reply = await observeSync(Object.fromEntries(cart), () => send(Object.fromEntries(cart)), observation);
     if (!reply.ok) return text(reply);
     const refused = addedItems.filter((i) => !reply.acceptedIds.includes(i.productId));
     local.set(store.storeAccountId, new Map([...cart].filter(([id]) => reply.acceptedIds.includes(id))));
+    observation.after = snapshot(local.get(store.storeAccountId), reply.serverTotal);
     return text({
       ok: !refused.length,
       ...(refused.length ? { reason: 'items_rejected', rejected: refused } : {}),
@@ -471,7 +476,7 @@ test('the stdio process reopens the journal and preserves the adapter cart acros
   }
 
   const first = await run(added('stdio'));
-  assert.equal(body(first).ok, true);
+  assert.equal(body(first).verification, 'unverified');
   assert.deepEqual(await run(added('stdio', { qty: 1 })), first);
   const reopened = new DatabaseSync(cartPath);
   assert.deepEqual({ ...reopened.prepare('SELECT * FROM cart_items').get() }, { qty: 4, calls: 1 });

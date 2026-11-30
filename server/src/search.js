@@ -17,6 +17,7 @@ export const SEARCH_TOOL = {
     'into a Hebrew query first (молоко / milk → חלב). Retry with a simpler Hebrew term if nothing is found. Returns one list in each store\'s own ' +
     'relevance order, interleaved by rank (sortBy unitPrice or price for cheapest first), with per-store status. ' +
     'priceBasis says what price buys: unit, kg, or an estimated package; regularPrice, when present, is the price before a promotion already included in price. ' +
+    'For Rami Levy, listedAtBranch is catalog assortment. An inStock value of null means shelf stock is unknown. ' +
     'Results sharing no word with the query are left out and counted in `stores.<id>.unrelatedHidden`; a store with nothing related returns none, and a Hebrew plural with no match is retried in the singular (`retriedAs`). A store that fails is reported in `stores` and the other store still answers. ' +
     'Items with the same barcode in different stores are the same product and are grouped in `sameProduct` with the cheapest store; ' +
     'compare other items by name, size and pricePerUnit and say which you treat as equivalent. ' +

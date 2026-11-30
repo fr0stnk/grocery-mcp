@@ -14,6 +14,7 @@ import { DbPreferenceStore } from './db/preferences.js';
 import { PRICE_HISTORY_TOOL } from './history.js';
 import { StoreError } from './normalize.js';
 import { ADD_BASKET_TOOL } from './order.js';
+import { cartJson } from './rami-cart.js';
 import { searchStore } from './search.js';
 import { createSentinelStoreRouter } from './sentinel-store-routing.js';
 import { FULL_VERSION } from './version.js';
@@ -160,6 +161,13 @@ export function createSentinelPeerDispatcher({ db, history, requestPi, accountRo
       try {
         const result = await scopedSend('call', { params });
         outcome = result.isError || result.content?.some(part => part.type === 'text' && /"ok"\s*:\s*false/.test(part.text)) ? 'error' : 'ok';
+        if (account?.store === 'rami-levy') {
+          try {
+            const cart = cartJson(result);
+            if (['verified', 'partial', 'unverified'].includes(cart.verification)) outcome = cart.verification;
+            if (cart.error?.code === 'CART_SYNC_UNKNOWN') outcome = 'unconfirmed';
+          } catch { /* Forwarded tools can return plain text. */ }
+        }
         return result;
       } finally {
         try {

@@ -238,14 +238,14 @@ test('one Pi peer routes two Rami accounts through Sentinel and restores both te
   expectError(await call('first', view, { store_account_id: B }), 'ACCOUNT_SELECTION_CHANGED', B);
   assert.equal(events.length, beforeReject);
   const firstWrite = await call('first', add, basket(A));
-  assert.equal(parsed(firstWrite).added, 1);
+  assert.equal(parsed(firstWrite).verification, 'unverified');
   assert.equal(parsed(firstWrite).results[0].price, products.X.price);
   assert.deepEqual(await call('first', add, basket(A)), firstWrite);
   assert.deepEqual(observe(A), { cart: { ...initial.A.cart, [products.X.productId]: 1 }, writes: 1 });
   assert.deepEqual(observe(B), initial.B);
   assert.equal(parsed(await choice('first', B)).state, 'ready');
   const secondWrite = await call('first', add, basket(B));
-  assert.equal(parsed(secondWrite).added, 1);
+  assert.equal(parsed(secondWrite).verification, 'unverified');
   assert.equal(parsed(secondWrite).results[0].price, products.X.price + 1.25);
   assert.deepEqual(await call('first', add, basket(B)), secondWrite);
   proof.codes.keyConflict = expectError(await call('first', add, basket(B, products.X, keys.same, 2)), 'IDEMPOTENCY_KEY_CONFLICT', undefined);
@@ -342,7 +342,7 @@ test('one Pi peer routes two Rami accounts through Sentinel and restores both te
   cutReply = true;
   const lost = basket(A, products.Y, keys.loss);
   proof.codes.droppedResponse = expectError(await call('first', add, lost), 'CART_SYNC_UNCONFIRMED', A);
-  assert.equal(parsed(observedCompleted).added, 1);
+  assert.equal(parsed(observedCompleted).verification, 'unverified');
   proof.afterDrop = { A: observe(A), B: observe(B), journal: 'completed' };
   assert.deepEqual(proof.afterDrop.B, proof.afterSharedKey.B);
   assert.equal(proof.afterDrop.A.writes, 2);
@@ -402,7 +402,7 @@ test('one Pi peer routes two Rami accounts through Sentinel and restores both te
   for (const [id, productsToRemove, baseline] of [[A, [products.X, products.Y], initial.A], [B, [products.X], initial.B]]) {
     assert.equal(parsed(await choice('first', id)).state, 'ready');
     for (const product of productsToRemove) {
-      assert.equal(parsed(await call('first', 'rami_levy_remove_item', { store_account_id: id, productId: product.productId })).ok, true);
+      assert.equal(parsed(await call('first', 'rami_levy_remove_item', { store_account_id: id, productId: product.productId })).verification, 'unverified');
     }
     await verifyView('first', id, { cart: baseline.cart, writes: id === A ? 4 : 2 });
     assert.deepEqual(observe(id).cart, baseline.cart);

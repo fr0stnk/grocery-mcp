@@ -95,10 +95,10 @@ test('parseShufersalPromotion reads multi-buy offers and keeps other wordings as
   assert.deepEqual(parseShufersalPromotion(null), []);
 });
 
-test('Rami Levy items are in stock only when the branch is listed', () => {
+test('Rami Levy assortment does not confirm an in-stock product', () => {
   const data = { data: [{ id: 1, name: 'a', price: { price: 1 }, available_in: [412, 1214] }, { id: 2, name: 'b', price: { price: 1 }, available_in: [412] }, { id: 3, name: 'c', price: { price: 1 } }] };
-  assert.deepEqual(normalizeRamiCatalog(data, { branch: '1214' }).map((p) => p.inStock), [true, false, null]);
-  assert.deepEqual(normalizeRamiCatalog(data).map((p) => p.inStock), [null, null, null]);
+  assert.deepEqual(normalizeRamiCatalog(data, { branch: '1214' }).map(p => [p.listedAtBranch, p.inStock]), [[true, null], [false, false], [null, null]]);
+  assert.ok(normalizeRamiCatalog(data).every(p => p.listedAtBranch === null && p.inStock === null));
 });
 
 test('the configured Shufersal search reads directly and falls back to the adapter', async () => {
