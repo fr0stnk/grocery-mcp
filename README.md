@@ -56,7 +56,7 @@ Rami Levy write acknowledgments report `verification: "unverified"` when a separ
 
 ## Recipe baskets
 
-Exact ingredient searches for corn tortillas, canned chickpeas, feta and green curry paste check the product form before ranking offers. A store with no matching form contributes a missing item to the comparison. [Basket matching rules](server/README.md#compare_basket)
+Exact ingredient searches for corn tortillas, canned chickpeas, feta and green curry paste check the product form before ranking offers. The matching rules include a manufacturer-confirmed chickpea GTIN whose store title omits the form. A store with no matching form contributes a missing item to the comparison. [Basket matching rules](server/README.md#compare_basket)
 
 ## Database and master key
 

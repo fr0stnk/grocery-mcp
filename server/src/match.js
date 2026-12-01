@@ -106,6 +106,9 @@ const CORN = new Set(['תירס', 'corn', 'maize']);
 const CHICKPEA = new Set(['חומוס', 'chickpea', 'chickpeas']);
 const WHOLE_GRAINS = new Set(['גרגרי', 'גרגירי', 'גרגרים', 'גרגירים', 'גרעיני', 'גרעינים']);
 const CANNED = new Set(['משומר', 'משומרת', 'משומרים', 'משומרות', 'שימורים', 'שימורי', 'פחית', 'canned', 'tinned']);
+// Prinir identifies this GTIN as whole chickpeas in brine. The retailer's title omits the form.
+// https://www.prinir.net/product/חומוס-גרגירים/
+const CANNED_CHICKPEA_GTINS = new Set(['7290016087772']);
 const FETA = new Set(['פטה', 'פטא', 'feta']);
 const CHEESE = new Set(['גבינה', 'גבינת', 'cheese']);
 const CURRY = new Set(['קארי', 'קרי', 'curry']);
@@ -123,7 +126,7 @@ const inBrine = words => words.includes('מלח') && (words.includes('במי') |
 
 /**
  * Explicit ingredient forms must survive store fallbacks and barcode ranking.
- * These catalog names identify the ingredient more precisely than shared words.
+ * Catalog names and verified GTINs identify the ingredient more precisely than shared words.
  */
 export function ingredientFilter(query) {
   const asked = formWords(query);
@@ -137,9 +140,10 @@ export function ingredientFilter(query) {
   }
   if ((inSet(CHICKPEA, head) || inSet(WHOLE_GRAINS, head) || inSet(CANNED, head)) && mentions(asked, CHICKPEA) &&
       (mentions(asked, CANNED) || inBrine(asked)) && !mentions(asked, PREPARED)) {
-    return ({ name }) => {
+    return ({ name, barcode, barcodeInferred }) => {
       const words = formWords(name);
-      return mentions(words, CHICKPEA) && (mentions(words, CANNED) || inBrine(words)) &&
+      const verifiedForm = !barcodeInferred && CANNED_CHICKPEA_GTINS.has(barcode);
+      return mentions(words, CHICKPEA) && (verifiedForm || mentions(words, CANNED) || inBrine(words)) &&
         !mentions(words, PREPARED) && !mentions(words, NOT_CANNED);
     };
   }

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { compareBasket, constraintsOf, fitOf, packsFor, pickMatches, statedIn } from '../src/basket.js';
-import { normalizeRamiCatalog, normalizeShufersalRaw, parseCount, parseSize } from '../src/normalize.js';
+import { normalizeRamiCatalog, normalizeShufersal, normalizeShufersalRaw, parseCount, parseSize } from '../src/normalize.js';
 import { SearchCache } from '../src/cache.js';
 import { bestCandidates, queryTerms, withoutPackaging } from '../src/match.js';
 import { relevantOnly, searchAllStores } from '../src/search.js';
@@ -76,6 +76,29 @@ test('eligible recipe forms beat cheaper substitutions and remain priceable', as
     assert.equal(line.offers['rami-levy'], null, query);
     assert.deepEqual([out.totals.shufersal.total, out.totals['rami-levy'].total, out.comparable.items, out.split.total], [19.9, 0, 0, 19.9], query);
   }
+});
+
+test('the documented Prinir GTIN verifies canned chickpeas when Shufersal omits the form', async () => {
+  const query = 'גרגירי חומוס משומרים';
+  const barcode = '7290016087772';
+  const name = 'גרגירי חומוס שלמים';
+  const productId = 'P_' + barcode;
+  const [direct] = normalizeShufersalRaw([{ code: productId, sku: barcode, name,
+    unitDescription: '550 גרם', sellingMethod: 'BY_UNIT', price: { value: 9.9 } }]);
+  const [fallback] = normalizeShufersal(JSON.stringify([{ code: productId, name, unit: '550 גרם', sellingMethod: 'BY_UNIT', price: 9.9 }]));
+  const unconfirmed = { ...direct, productId: 'P_2000000000008', barcode: '2000000000008', price: 2 };
+  const dried = { ...unconfirmed, productId: 'P_2000000000015', barcode: '2000000000015', name: name + ' יבשים' };
+  const dip = ingredient('צבר חומוס גרגירים בטבילה', 12.4, { productId: '363715', barcode: '7290112968685' });
+  for (const exact of [direct, fallback]) {
+    assert.equal(exact.barcode, barcode);
+    assert.equal(exact.barcodeInferred, undefined);
+    const out = await compareIngredient(query, { shufersal: [unconfirmed, dried, exact], 'rami-levy': [dip] });
+    assert.equal(out.items[0].offers.shufersal.productId, productId);
+    assert.equal(out.items[0].offers['rami-levy'], null);
+    assert.deepEqual([out.totals.shufersal.total, out.totals['rami-levy'].total, out.comparable.items, out.split.total], [9.9, 0, 0, 9.9]);
+  }
+  const uncertain = [unconfirmed, dried, { ...direct, barcodeInferred: true }, { ...direct, name: name + ' יבשים' }];
+  assert.deepEqual(relevantOnly(uncertain, query).kept, []);
 });
 
 test('ingredient identity survives search retries and explicitly requesting a snack still works', async () => {
