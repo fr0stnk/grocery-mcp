@@ -37,7 +37,7 @@ Add tests for new behavior. Tests use the fixtures in `server/test/fixtures/` an
 ## Changes
 
 - Start a feature or fix branch from the latest `origin/main`. Push that branch and open a pull request against `main`.
-- Use the pull request to resolve conflicts, update the branch when GitHub requires it, and review the checks relevant to the changed files. Some workflows run only for matching paths. A missing required check is a workflow configuration issue to fix through a pull request.
+- Use the pull request to resolve conflicts, update the branch when GitHub requires it, and review the checks relevant to the changed files. Some workflows run only for matching paths. If a required check is missing because the workflow was filtered out, fix the workflow through a pull request so it always reports a result.
 - Merge through GitHub after the applicable checks and reviews pass. Use the same workflow for code, version bumps, and deployment configuration.
 - Keep each pull request focused on one change.
 - Update the affected README files in the same pull request: the root README, `server/`, `scripts/` or `tunnel/`.
@@ -70,7 +70,7 @@ git merge-base --is-ancestor "$release_commit" origin/main
 Once the ancestry check succeeds and CI for that exact commit is green, create its version tag and push the tag:
 
 ```sh
-version=$(git show "$release_commit:server/package.json" | node -p "JSON.parse(require('node:fs').readFileSync(0, 'utf8')).version")
+version=$(git show "${release_commit}:server/package.json" | node -p "JSON.parse(require('node:fs').readFileSync(0, 'utf8')).version")
 git tag -a "v$version" "$release_commit" -m "Release v$version"
 git push origin "refs/tags/v$version"
 ```
