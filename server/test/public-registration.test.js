@@ -286,6 +286,72 @@ test('expired or interrupted registration retries reuse its own provider identit
   assert.equal((await (await begin('owner')).complete()).status, 303);
 });
 
+test('mail failures have safe diagnostics and preserve the neutral response and retry budget', async t => {
+  let time = Date.now();
+  const warnings = [];
+  t.mock.method(console, 'warn', line => warnings.push(line));
+  const stand = await personalAccountStand({ now: () => time, registration: true });
+  t.after(() => stand.close());
+  const { db, registration: { enrollment } } = stand;
+  const { post } = browser(stand);
+  const mailCount = () => stand.registration.mail.length;
+  const budget = () => db.prepare('SELECT count(*) AS n FROM registration_mail_attempts').get().n;
+  const waitForWarnings = async count => {
+    for (let i = 0; warnings.length < count && i < 100; i++) await delay(20);
+    assert.equal(warnings.length, count);
+  };
+  const failedAddress = 'temporary-mail-failure@example.test';
+  enrollment.failMail = true;
+  const failed = await post(root, { email: failedAddress });
+  assert.equal(failed.status, 202);
+  const confirmation = await failed.text();
+  assert.match(confirmation, /wait 15 minutes/);
+  const rejectedDelivery = await waitForMail(stand, 1);
+  await waitForWarnings(1);
+  assert.deepEqual(JSON.parse(warnings[0]), {
+    event: 'registration_mail_failure', outcome: 'relay_http_error', status: 503,
+  });
+
+  enrollment.failMail = false;
+  const retries = await Promise.all([failedAddress, failedAddress, personas.owner[1]].map(email => post(root, { email })));
+  for (const response of retries) {
+    assert.equal(response.status, 202);
+    assert.equal(await response.text(), confirmation);
+  }
+  assert.equal(budget(), 1);
+  assert.equal(mailCount(), 1);
+
+  const unknownAddress = 'unknown-delivery@example.test';
+  enrollment.dropMailResponse = true;
+  const lost = await post(root, { email: unknownAddress });
+  assert.equal(lost.status, 202);
+  assert.equal(await lost.text(), confirmation);
+  const possiblyDelivered = await waitForMail(stand, 2);
+  await waitForWarnings(2);
+  assert.deepEqual(JSON.parse(warnings[1]), { event: 'registration_mail_failure', outcome: 'transport_error' });
+  assert.equal(budget(), 2);
+
+  enrollment.dropMailResponse = false;
+  const repeated = await post(root, { email: unknownAddress });
+  assert.equal(repeated.status, 202);
+  assert.equal(await repeated.text(), confirmation);
+  assert.equal(mailCount(), 2);
+  assert.equal(budget(), 2);
+  assert.equal((await post(root + '/confirm', { code: emailCode(possiblyDelivered) })).status, 200);
+  for (const value of [failedAddress, unknownAddress, emailCode(rejectedDelivery), emailCode(possiblyDelivered), 'fixture-mail-key']) {
+    assert.ok(warnings.every(line => !line.includes(value)));
+  }
+
+  time += 15 * 60_000;
+  const recovered = await post(root, { email: failedAddress });
+  assert.equal(recovered.status, 202);
+  assert.equal(await recovered.text(), confirmation);
+  const replacement = await waitForMail(stand, 3);
+  assert.notEqual(emailCode(replacement), emailCode(rejectedDelivery));
+  assert.equal(budget(), 3);
+  assert.equal(warnings.length, 2);
+});
+
 test('the socket admits one verified enrollment and cannot adopt another Pocket ID user', async t => {
   let time = Date.now();
   const stand = await personalAccountStand({ now: () => time, registration: true });
