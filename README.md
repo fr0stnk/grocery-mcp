@@ -8,6 +8,8 @@
 
 Grocery MCP brings Rami Levy and Shufersal shopping tools together in one self-hosted MCP server. It runs both pinned retailer integrations as child processes, adds a price search across both stores, and forwards each store's own tools. You can run it on a host with Docker and Docker Compose.
 
+The [project Wiki](https://github.com/fr0stnk/grocery-mcp/wiki) covers architecture, sign-in, and shopping workflows.
+
 ## Retailer integrations
 
 - [Rami Levy](https://github.com/shaiu/rami-levy-mcp) lives in `upstream/rami-levy-mcp`.
