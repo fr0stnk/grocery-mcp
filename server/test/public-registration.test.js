@@ -4,6 +4,8 @@ import { stat } from 'node:fs/promises';
 import http from 'node:http';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
+import { solveChallenge } from 'altcha-lib';
+import { deriveKey } from 'altcha-lib/algorithms/pbkdf2';
 import { createTokenVerifier } from '../src/auth.js';
 import { createSentinelPeerDispatcher } from '../src/cutover.js';
 import { createRemoteSignIn, createSentinelAccountOperations } from '../src/cutover-accounts.js';
@@ -20,20 +22,37 @@ import { personalAccountStand, personas } from './fixtures/personal-account-stan
 const root = '/account/register';
 const enrollmentCookie = '__Host-grocery_registration';
 const loginCookie = '__Host-grocery_login';
+const enrollmentLoginCookie = '__Host-grocery_enrollment_login';
 const accountCookie = '__Host-grocery_account';
 const getCookie = (res, name) => res.headers.getSetCookie().find(value => value.startsWith(name + '='));
 const pair = (res, name) => getCookie(res, name)?.split(';', 1)[0];
 const emailCode = message => message.text.split('\n')[2];
 
 function browser(stand) {
+  let browserCount = 0;
   const { origin, fetcher } = stand;
   const request = (url, cookie, options) => fetcher(new URL(url, origin), {
     ...options, headers: { ...(cookie && { cookie }), ...options?.headers },
   });
-  const post = (url, body, cookie, headers) => request(url, cookie, {
+  const rawPost = (url, body, cookie, headers) => request(url, cookie, {
     method: 'POST', body: new URLSearchParams(body),
     headers: { origin, 'content-type': 'application/x-www-form-urlencoded', ...headers },
   });
+  async function challenge(headers) {
+    const issued = await request(root + '/challenge', undefined, { headers });
+    assert.equal(issued.status, 200);
+    const parameters = await issued.json();
+    const solution = await solveChallenge({ challenge: parameters, deriveKey, timeout: 8000 });
+    assert.ok(solution);
+    return Buffer.from(JSON.stringify({ challenge: parameters, solution })).toString('base64');
+  }
+  async function post(url, body, cookie, headers) {
+    if (url !== root) return rawPost(url, body, cookie, headers);
+    const fixtureHeaders = { 'x-fixture-ip': `198.51.100.${++browserCount}`, ...headers };
+    const form = new URLSearchParams(body);
+    form.set('altcha', await challenge(fixtureHeaders));
+    return rawPost(url, form, cookie, fixtureHeaders);
+  }
   async function begin(who, variant, enrollment) {
     const started = enrollment ? await request(root + '/continue', enrollment) : await request('/account/login');
     assert.equal(started.status, 303);
@@ -45,10 +64,10 @@ function browser(stand) {
     const authorized = await request(authorization);
     assert.equal(authorized.status, 303);
     const target = new URL(authorized.headers.get('location'));
-    const login = pair(started, loginCookie);
+    const login = pair(started, enrollment ? enrollmentLoginCookie : loginCookie);
     return { complete: (cookie = enrollment) => request(target, [login, cookie].filter(Boolean).join('; ')) };
   }
-  return { request, post, begin };
+  return { request, post, rawPost, challenge, begin };
 }
 
 async function waitForMail(stand, count) {
@@ -336,4 +355,133 @@ test('the socket admits one verified enrollment and cannot adopt another Pocket 
   assert.equal(enrollment.reads, 1);
   assert.equal(enrollment.codes, 1);
   assert.equal(enrollment.creates, 2);
+});
+
+test('ALTCHA is expiring and single-use before mail, and each server-IP lane is bounded', async t => {
+  let time = Date.now();
+  const stand = await personalAccountStand({ now: () => time, registration: true });
+  t.after(() => stand.close());
+  const { request, rawPost, challenge } = browser(stand);
+  const peer = ip => ({ 'x-fixture-ip': `192.0.2.${ip}` });
+  const mail = stand.registration.mail;
+  const proofRows = () => stand.db.prepare('SELECT digest,expires_at FROM public_registration_proofs').all();
+  const post = (body, headers = peer(10)) => rawPost(root, body, null, headers);
+  const email = 'gated@example.test';
+  const page = await request(root);
+  assert.match(page.headers.get('x-robots-tag'), /noindex/);
+  assert.equal(page.headers.get('cache-control'), 'no-store');
+  assert.match(page.headers.get('content-security-policy'), /script-src 'self'; connect-src 'self'; worker-src 'self'/);
+  assert.doesNotMatch((await request('/account')).headers.get('content-security-policy'), /script-src/);
+  const html = await page.text();
+  assert.match(html, /<altcha-widget/);
+  assert.doesNotMatch(html, /<script[^>]+https?:/);
+  assert.equal((await request(root, null, { method: 'HEAD' })).status, 405);
+  assert.equal((await request(root + '/challenge', null, { headers: { 'sec-fetch-site': 'cross-site' } })).status, 403);
+  assert.equal((await post({ email })).status, 403);
+  assert.equal((await post({ email, altcha: 'invalid' })).status, 403);
+
+  const old = await challenge(peer(10));
+  time += 301_000;
+  assert.equal((await post({ email, altcha: old })).status, 403);
+  assert.equal(mail.length, 0);
+  assert.equal(proofRows().length, 0);
+
+  const proof = await challenge(peer(10));
+  const parsed = JSON.parse(Buffer.from(proof, 'base64').toString('utf8'));
+  const forged = Buffer.from(JSON.stringify({ ...parsed, challenge: { ...parsed.challenge, signature: '0'.repeat(64) } })).toString('base64');
+  assert.equal((await post({ email, altcha: forged })).status, 403);
+  assert.equal((await post({ email, altcha: proof }, { ...peer(10), origin: 'https://other.example.test' })).status, 403);
+  assert.equal(mail.length, 0);
+  const replies = await Promise.all([post({ email, altcha: proof }), post({ email: 'also-gated@example.test', altcha: proof })]);
+  assert.deepEqual(replies.map(response => response.status).sort(), [202, 403]);
+  await waitForMail(stand, 1);
+  assert.equal(proofRows().length, 1);
+  assert.doesNotMatch(JSON.stringify(proofRows()), new RegExp(parsed.challenge.signature));
+  await stand.restart();
+  assert.equal((await post({ email, altcha: proof })).status, 403);
+  assert.equal(mail.length, 1);
+
+  for (let i = 0; i < 12; i++) {
+    assert.equal((await request(root + '/challenge', null, { headers: peer(20) })).status, 200);
+  }
+  assert.equal((await request(root + '/challenge', null, { headers: { ...peer(20), 'x-forwarded-for': '203.0.113.99',
+    'x-grocery-client-ip': '203.0.113.98' } })).status, 429);
+  assert.equal((await request(root + '/challenge', null, { headers: peer(21) })).status, 200);
+  for (let i = 0; i < 8; i++) assert.equal((await post({ email }, peer(30))).status, 403);
+  assert.equal((await post({ email }, { ...peer(30), 'x-forwarded-for': '203.0.113.99' })).status, 429);
+  for (let i = 0; i < 10; i++) assert.equal((await rawPost(root + '/confirm', {}, null, peer(40))).status, 403);
+  assert.equal((await rawPost(root + '/confirm', {}, null, peer(40))).status, 429);
+  time += 601_000;
+  assert.equal((await request(root + '/challenge', null, { headers: peer(20) })).status, 200);
+  assert.equal((await post({ email }, peer(30))).status, 403);
+  assert.equal((await rawPost(root + '/confirm', {}, null, peer(40))).status, 403);
+  assert.equal(mail.length, 1);
+});
+
+test('closing enrollment preserves existing browser and MCP identities and makes stale callbacks inert', async t => {
+  const stand = await personalAccountStand({ registration: true, enrollmentStateLimit: 1 });
+  t.after(() => stand.close());
+  const { request, post, begin } = browser(stand);
+  const count = () => stand.db.prepare('SELECT count(*) AS n FROM users WHERE public_registration=1').get().n;
+  async function enroll(email, mailCount) {
+    assert.equal((await post(root, { email })).status, 202);
+    const confirmed = await post(root + '/confirm', { code: emailCode(await waitForMail(stand, mailCount)) });
+    assert.equal(confirmed.status, 200);
+    const reserved = stand.db.prepare("SELECT provider_subject AS subject FROM public_registrations WHERE phase='ready'").get();
+    return { subject: reserved.subject, browser: pair(confirmed, enrollmentCookie) };
+  }
+  const first = await enroll('first-public@example.test', 1);
+  const pending = await begin(first.subject, '', first.browser);
+  assert.equal((await request(root + '/continue', first.browser)).status, 429);
+  assert.equal((await (await begin('owner')).complete()).status, 303);
+  assert.equal((await pending.complete()).status, 303);
+  assert.equal(count(), 1);
+  const next = await enroll('next-public@example.test', 2);
+  const old = await begin(next.subject, '', next.browser);
+  stand.env.GROCERY_PUBLIC_ENROLLMENT = '0';
+  delete stand.env.GROCERY_REGISTRATION_MAIL_URL;
+  delete stand.env.GROCERY_REGISTRATION_MAIL_TOKEN;
+  await stand.restart();
+  for (const path of ['', '/challenge', '/confirm', '/continue', '/assets/bootstrap.js']) {
+    assert.equal((await request(root + path, next.browser)).status, 404);
+  }
+  const tokenBefore = stand.calls.token;
+  assert.equal((await old.complete()).status, 400);
+  assert.equal(stand.calls.token, tokenBefore);
+  assert.equal(count(), 1);
+  assert.doesNotMatch(await (await request('/account')).text(), /Create an account/);
+  assert.equal((await (await begin(first.subject)).complete()).status, 303);
+  assert.equal((await (await begin(next.subject)).complete()).status, 403);
+  const signIn = createSentinelAccountOperations(stand.db, stand.env).get('identity_sign_in');
+  const identity = signIn({ ownerId: stand.owner.id, issuer: stand.issuer, subject: first.subject });
+  assert.equal(identity.role, 'registered');
+  assert.deepEqual(storeAccountsFor(stand.db, identity.userId), []);
+  assert.equal((await (await begin('owner')).complete()).status, 303);
+  const headers = { 'x-fixture-ip': '192.0.2.42' };
+  for (let i = 0; i < 24; i++) assert.equal((await request('/account/login', null, { headers })).status, 303);
+  assert.equal((await request('/account/login', null, { headers: { ...headers, 'x-forwarded-for': '192.0.2.99' } })).status, 429);
+});
+
+test('the registration listener requires authenticated ingress and groups IPv6 clients by /64', async t => {
+  const stand = await personalAccountStand({ registration: true });
+  t.after(() => stand.close());
+  const { request, challenge } = browser(stand);
+  const altcha = await challenge({ 'x-fixture-ip': '192.0.2.10' });
+  const direct = (ip, key) => new Promise((resolve, reject) => {
+    const request = http.request(stand.privateUrl + '/register', {
+      method: 'POST', headers: { host: new URL(stand.origin).host, origin: stand.origin, 'x-grocery-client-ip': ip,
+        'content-type': 'application/x-www-form-urlencoded', ...(key && { 'x-grocery-ingress': key }) },
+    }, response => { response.resume(); resolve(response.statusCode); });
+    request.on('error', reject);
+    request.end(new URLSearchParams({ email: 'blocked@example.test', altcha }).toString());
+  });
+  assert.equal(await direct('192.0.2.10'), 429);
+  assert.equal(await direct('192.0.2.10', 'fake-ingress-authentication-secret'), 429);
+  assert.equal(await direct('192.0.2.10, 192.0.2.99', 'synthetic-only-registration-ingress-token'), 429);
+  for (let i = 0; i < 12; i++) {
+    assert.equal((await request(root + '/challenge', null, { headers: { 'x-fixture-ip': '2001:db8:0:1::' + i.toString(16) } })).status, 200);
+  }
+  assert.equal((await request(root + '/challenge', null, { headers: { 'x-fixture-ip': '2001:db8:0:1:0:0:0:ff' } })).status, 429);
+  assert.equal((await request(root + '/challenge', null, { headers: { 'x-fixture-ip': '2001:db8:0:2::1' } })).status, 200);
+  assert.equal(stand.registration.mail.length, 0);
 });

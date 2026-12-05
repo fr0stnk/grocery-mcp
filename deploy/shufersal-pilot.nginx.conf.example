@@ -1,5 +1,7 @@
 # Include only in the pilot HTTPS server block on Pi. Port 18997 is a private
 # local forward to Sentinel's loopback account service.
+# Public registration also requires the dedicated routes and private ingress key
+# described in deploy/README.md. Install that include ahead of the generic fallback.
 location = /account/shufersal/credentials {
     access_log off;
     client_max_body_size 4k;

@@ -80,19 +80,25 @@ ${content}
 </main></body></html>`;
 }
 
-export function renderSignIn(publicRegistration = false) {
+export function renderSignIn(publicRegistration = false, enrollmentEnabled = false) {
   return accountPage(`<header><h1>Grocery account</h1></header>
 <section><p>${publicRegistration ? 'Use your Pocket ID passkey to sign in.' : 'Sign in with the email on your invitation.'}</p>
 <a class="button" href="/account/login">Sign in</a>
-${publicRegistration ? '<p><a href="/account/register">Create an account</a></p>' : ''}</section>`);
+${enrollmentEnabled ? '<p><a href="/account/register">Create an account</a></p>' : ''}</section>`);
 }
 
-export function renderRegistration(step, { enrollmentCode, issuer } = {}) {
+export function renderRegistration(step, { enrollmentCode, issuer, message } = {}) {
   const ready = step === 'enroll' || step === 'retry' || step === 'resume';
   const signOut = ready ? esc(new URL('/logout', issuer).href) : '';
   const views = {
-    request: `<form method="post" action="/account/register">
+    request: `<link rel="stylesheet" href="/account/register/assets/altcha.css">
+      <script type="module" src="/account/register/assets/bootstrap.js"></script>
+      ${message ? `<p class="flash err" role="alert">${esc(message)}</p>` : ''}
+      <form method="post" action="/account/register">
       ${field('email', 'Email', '', { type: 'email', required: true, autocomplete: 'email', dir: 'ltr' })}
+      <altcha-widget auto="off" challenge="/account/register/challenge" name="altcha" type="checkbox" workers="2"
+        configuration='{"humanInteractionSignature":false}'></altcha-widget>
+      <noscript><p>Enable JavaScript to complete verification.</p></noscript>
       <button type="submit">Send verification code</button></form>`,
     sent: '<p>If registration is available for that address, a verification code will arrive by email.</p><p><a href="/account/register/confirm">Enter verification code</a></p>',
     confirm: `<form method="post" action="/account/register/confirm">

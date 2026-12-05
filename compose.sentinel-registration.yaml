@@ -1,6 +1,9 @@
 # Optional Unix-socket provisioner for the public registration pilot.
 services:
   personal-account:
+    environment:
+      GROCERY_REGISTRATION_INGRESS_KEY_FILE: /run/secrets/grocery_registration_ingress_key
+    secrets: [grocery_registration_ingress_key]
     volumes:
       - registration-ipc:/data/grocery-registration-ipc:ro
 
@@ -30,5 +33,7 @@ volumes:
   registration-store:
 
 secrets:
+  grocery_registration_ingress_key:
+    file: ${GROCERY_REGISTRATION_INGRESS_KEY_FILE:?Set the private registration ingress key path}
   pocket_id_registration_key:
     file: ${GROCERY_REGISTRATION_POCKET_ID_KEY_FILE:?Set the private Pocket ID API key file path}

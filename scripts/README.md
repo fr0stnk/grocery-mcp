@@ -22,7 +22,7 @@ During cutover the Pi service requires its guard and Sentinel requires a writabl
 
 The personal account pilot has a separate local HTTPS stand and acceptance command under `server/`. Both use a test OIDC issuer and disposable Sentinel and Pi databases. [Run the personal account stand](../server/README.md#personal-account-stand)
 
-Run `node --test test/public-registration.test.js` from `server/` for public account enrollment. The local HTTPS fixture captures test mail and exercises email confirmation, passkey claims, repeat attempts, the private provisioner socket and scoped MCP access on disposable databases. [Public registration setup](../deploy/README.md#public-registration)
+Run `node --test test/public-registration.test.js` from `server/` for public account enrollment. The isolated HTTPS fixture checks expiring ALTCHA proofs, parallel replay, observed-IP limits, email confirmation, passkey claims, closing enrollment, the private provisioner socket and scoped MCP access. Inspect the active account and issuer proxy configuration before rollout. [Public registration setup](../deploy/README.md#public-registration)
 
 Use `npm --prefix mail-relay run coverage` from the repository root to verify the private SES relay with synthetic sends. The fixture uses loopback HTTPS and mocks the SES transport. `node --test server/test/registration-mail.test.js` covers the mounted client token and CA. [Relay setup](../deploy/README.md#private-ses-mail-relay)
 

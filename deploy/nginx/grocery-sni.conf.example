@@ -1,0 +1,19 @@
+# Include at nginx main scope. Replace the two public names and match the
+# existing public IPv4/IPv6 binds when enabling this listener.
+stream {
+    map $ssl_preread_server_name $grocery_tls_upstream {
+        grocery.example.com  127.0.0.1:18441;
+        id.example.com       127.0.0.1:18442;
+        default              127.0.0.1:18443;
+    }
+
+    server {
+        listen 443;
+        listen [::]:443;
+        ssl_preread on;
+        proxy_protocol on;
+        proxy_connect_timeout 3s;
+        proxy_timeout 1h;
+        proxy_pass $grocery_tls_upstream;
+    }
+}

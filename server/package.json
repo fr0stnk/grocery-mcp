@@ -1,6 +1,6 @@
 {
   "name": "grocery-mcp",
-  "version": "0.28.0",
+  "version": "0.29.0",
   "private": true,
   "description": "One MCP server for Rami Levy and Shufersal",
   "type": "module",
@@ -22,6 +22,8 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
+    "altcha": "3.8.0",
+    "altcha-lib": "2.10.0",
     "openid-client": "6.9.1"
   },
   "devDependencies": {

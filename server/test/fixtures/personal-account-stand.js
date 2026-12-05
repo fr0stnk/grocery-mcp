@@ -189,7 +189,7 @@ function fixtureIssuer(tls, registration) {
   return { server, admin, calls, base, mcpToken, users, mail, enrollment };
 }
 
-export async function personalAccountStand({ now = Date.now, statusNow, provision, registration = false } = {}) {
+export async function personalAccountStand({ now = Date.now, statusNow, provision, registration = false, enrollmentStateLimit } = {}) {
   const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'grocery-personal-account-'));
   const folders = [folder];
   const databases = [];
@@ -221,10 +221,14 @@ export async function personalAccountStand({ now = Date.now, statusNow, provisio
     servers.push(provider.server);
     await listen(provider.server);
     const issuer = provider.base();
+    const registrationIngress = 'synthetic-only-registration-ingress-token';
     let account;
     const proxy = https.createServer(tls, (req, res) => {
       const port = stage && req.url === SHUFERSAL_CREDENTIALS ? stage.credentialPort() : account.address().port;
-      const upstream = http.request({ hostname: '127.0.0.1', port, method: req.method, path: req.url, headers: req.headers }, response => {
+      const headers = { ...req.headers, 'x-grocery-client-ip': req.headers['x-fixture-ip'] ?? req.socket.remoteAddress,
+        'x-grocery-ingress': registrationIngress };
+      delete headers['x-fixture-ip'];
+      const upstream = http.request({ hostname: '127.0.0.1', port, method: req.method, path: req.url, headers }, response => {
         res.writeHead(response.statusCode, response.headers);
         response.pipe(res);
       });
@@ -247,7 +251,9 @@ export async function personalAccountStand({ now = Date.now, statusNow, provisio
       GROCERY_REGISTRATION_MAIL_URL: issuer + '/fixture-mail', GROCERY_REGISTRATION_MAIL_TOKEN: 'fixture-mail-key',
       GROCERY_REGISTRATION_MAIL_FROM: 'grocery@example.test', GROCERY_REGISTRATION_SOCKET: path.join(folder, 'provision.sock'),
       GROCERY_REGISTRATION_HASH_KEY: Buffer.alloc(32, 13).toString('base64'),
+      GROCERY_REGISTRATION_INGRESS_KEY_FILE: path.join(folder, 'registration-ingress.key'),
     });
+    if (registration) await fs.writeFile(env.GROCERY_REGISTRATION_INGRESS_KEY_FILE, registrationIngress, { mode: 0o400 });
     const db = await openDatabase(file);
     databases.push(db);
     const vault = createVault(env);
@@ -288,7 +294,7 @@ export async function personalAccountStand({ now = Date.now, statusNow, provisio
       servers.push(provisioner);
     }
     const start = async () => {
-      account = await startPersonalAccount(env, { now, statusNow, fetcher, requestPi: stage?.requestPi });
+      account = await startPersonalAccount(env, { now, statusNow, fetcher, requestPi: stage?.requestPi, enrollmentStateLimit });
       servers.push(account);
     };
     await start();

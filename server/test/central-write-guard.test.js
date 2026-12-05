@@ -112,7 +112,7 @@ test('the guard refuses partial or unsupported databases and rolls back installa
   assert.throws(() => centralWriteStatus(db), /incomplete or has unexpected rules/);
   assert.throws(() => setCentralWriteLock(db, false), /incomplete or has unexpected rules/);
   db.prepare('DELETE FROM schema_migrations WHERE version=3').run();
-  assert.throws(() => setCentralWriteLock(db, true), /requires Grocery schema migrations/);
+  assert.throws(() => setCentralWriteLock(db, true), /requires a complete Grocery schema/);
 
   assert.match(command('invalid').stderr, /Usage/);
   assert.match(command('status', path.dirname(file)).stderr, /existing file/);

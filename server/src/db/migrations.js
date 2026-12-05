@@ -26,6 +26,14 @@ export const REGISTRATION_GUARDS = ['public_registrations', 'registration_mail_a
     BEGIN SELECT RAISE(ABORT, 'GROCERY_CENTRAL_WRITES_LOCKED'); END` };
   }));
 
+export const REGISTRATION_PROTECTION_GUARDS = ['public_registration_limits', 'public_registration_proofs'].flatMap(table =>
+  ['INSERT', 'UPDATE', 'DELETE'].map(operation => {
+    const name = `grocery_registration_guard_${table}_${operation.toLowerCase()}`;
+    return { name, sql: `CREATE TRIGGER ${name} BEFORE ${operation} ON ${table}
+    WHEN EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'trigger' AND name = 'grocery_central_guard_users_insert')
+    BEGIN SELECT RAISE(ABORT, 'GROCERY_CENTRAL_WRITES_LOCKED'); END` };
+  }));
+
 export const MIGRATIONS = [
   {
     version: 1,
@@ -235,6 +243,18 @@ export const MIGRATIONS = [
       CREATE TABLE registration_mail_attempts (at INTEGER NOT NULL);
       CREATE INDEX registration_mail_at ON registration_mail_attempts (at);
       ${REGISTRATION_GUARDS.map(({ sql }) => sql + ';').join('\n')}
+    `,
+  },
+  {
+    version: 7,
+    name: 'public registration replay and request limits',
+    sql: `
+      CREATE TABLE public_registration_limits (scope TEXT NOT NULL, expires_at INTEGER NOT NULL);
+      CREATE INDEX public_registration_limits_scope ON public_registration_limits (scope);
+      CREATE INDEX public_registration_limits_expiry ON public_registration_limits (expires_at);
+      CREATE TABLE public_registration_proofs (digest TEXT PRIMARY KEY, expires_at INTEGER NOT NULL);
+      CREATE INDEX public_registration_proofs_expiry ON public_registration_proofs (expires_at);
+      ${REGISTRATION_PROTECTION_GUARDS.map(({ sql }) => sql + ';').join('\n')}
     `,
   },
 ];
