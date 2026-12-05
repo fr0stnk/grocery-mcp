@@ -100,7 +100,7 @@ export function renderRegistration(step, { enrollmentCode, issuer, message } = {
         configuration='{"humanInteractionSignature":false}'></altcha-widget>
       <noscript><p>Enable JavaScript to complete verification.</p></noscript>
       <button type="submit">Send verification code</button></form>`,
-    sent: '<p>If registration is available for that address, a verification code will arrive by email.</p><p><a href="/account/register/confirm">Enter verification code</a></p>',
+    sent: '<p>If registration is available for that address, a verification code will arrive by email. If no code arrives, wait 15 minutes before requesting another one.</p><p><a href="/account/register/confirm">Enter verification code</a></p>',
     confirm: `<form method="post" action="/account/register/confirm">
       ${field('code', 'Verification code', '', { required: true, autocomplete: 'one-time-code', dir: 'ltr' })}
       <button type="submit">Confirm email</button></form>`,

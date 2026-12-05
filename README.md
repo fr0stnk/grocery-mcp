@@ -62,13 +62,13 @@ Exact ingredient searches for corn tortillas, canned chickpeas, feta and green c
 
 ## Database and master key
 
-The server keeps people, store accounts, preferences, prices and an audit log in SQLite (`grocery.db` in the `grocery-data` volume). Store sessions, phone numbers and addresses are encrypted with a master key that lives only in `.env` on the server:
+The server keeps people, store accounts, preferences, prices and an audit log in SQLite (`grocery.db` in the `grocery-data` volume). Names, email addresses, cities and streets are readable in SQLite. The server encrypts store sessions, phone numbers and the detailed address fields (house number, apartment, floor, entrance and notes) with a master key supplied in the server's environment.
 
 ```sh
 echo "GROCERY_MASTER_KEY='$(node -e "console.log('1:' + require('crypto').randomBytes(32).toString('base64'))")'" >> .env
 ```
 
-Back the key up somewhere safe: without it, the encrypted values cannot be read. See [server/README.md](server/README.md#database) for the tables and the encryption.
+Keep a secure copy of the key so the encrypted fields can be read after a restore. See [server/README.md](server/README.md#database) for the tables and the encryption.
 
 ## Account page
 

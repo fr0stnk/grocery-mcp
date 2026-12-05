@@ -72,7 +72,7 @@ function fixtureIssuer(tls, registration) {
   const calls = { token: 0, userinfo: 0 };
   const users = new Map();
   const mail = [];
-  const enrollment = { creates: 0, codes: 0, reads: 0, failCreateResponse: false, failMail: false };
+  const enrollment = { creates: 0, codes: 0, reads: 0, failCreateResponse: false, failMail: false, dropMailResponse: false };
   const base = () => `https://localhost:${server.address().port}`;
   const jwt = (claims, badSignature = false) => {
     const parts = [{ alg: 'RS256', kid: 'fixture' }, claims].map(value => Buffer.from(JSON.stringify(value)).toString('base64url'));
@@ -97,6 +97,7 @@ function fixtureIssuer(tls, registration) {
     if (registration && url.pathname === '/fixture-mail') {
       if (req.method !== 'POST' || req.headers.authorization !== 'Bearer fixture-mail-key') return json({}, 401);
       mail.push(JSON.parse(await requestBody(req)));
+      if (enrollment.dropMailResponse) return req.socket.destroy();
       return json({}, enrollment.failMail ? 503 : 202);
     }
     if (url.pathname === '/authorize') {

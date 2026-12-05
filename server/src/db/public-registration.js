@@ -27,6 +27,19 @@ export function createPublicRegistration(db, { issuer, vault, identities, now, s
   const ready = browser => validRegistrationToken(browser) && byBrowser.get(digest('browser', browser), now());
   const bySubject = db.prepare('SELECT 1 FROM identities WHERE issuer = ? AND subject = ?');
 
+  async function deliver(email, code) {
+    try {
+      await services.sendEmail(email, code);
+    } catch (error) {
+      const status = Number.isInteger(error?.status) && error.status >= 100 && error.status <= 599 ? error.status : undefined;
+      console.warn(JSON.stringify({
+        event: 'registration_mail_failure',
+        outcome: status === undefined ? 'transport_error' : 'relay_http_error',
+        status,
+      }));
+    }
+  }
+
   function request(input) {
     const email = registrationEmail(input);
     if (!email || !identities.canRegister(email)) return;
@@ -48,7 +61,7 @@ export function createPublicRegistration(db, { issuer, vault, identities, now, s
       db.prepare('INSERT INTO registration_mail_attempts (at) VALUES (?)').run(at);
       return true;
     });
-    if (queued) void Promise.resolve().then(() => services.sendEmail(email, code)).catch(() => {});
+    if (queued) void deliver(email, code);
   }
 
   async function confirm(code) {

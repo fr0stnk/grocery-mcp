@@ -5,7 +5,7 @@ import path from 'node:path';
 import { validPocketCode } from '../db/public-registration.js';
 import { httpsUrl } from './browser-oidc.js';
 
-const failed = () => new Error('Registration service unavailable');
+const failed = status => Object.assign(new Error('Registration service unavailable'), { status });
 export const registrationSocket = '/data/grocery-registration-ipc/provision.sock';
 
 function privateMailSecret(file, setting) {
@@ -23,7 +23,7 @@ function sendToPrivateCa(url, { signal, headers, body }, ca) {
   return new Promise((resolve, reject) => {
     const request = https.request(url, { method: 'POST', ca, rejectUnauthorized: true, signal, headers }, response => {
       response.on('error', () => reject(failed()));
-      response.on('end', () => resolve(response.statusCode >= 200 && response.statusCode < 300));
+      response.on('end', () => resolve(response.statusCode));
       response.resume();
     });
     request.on('error', () => reject(failed()));
@@ -83,13 +83,15 @@ export function registrationServices(env, origin, fetcher = fetch) {
           text: `Open ${link} and enter this one-time code within 15 minutes:\n\n${code}\n\nIf you did not request registration, you can ignore this message.`,
         }),
       };
+      let status;
       if (ca) {
-        if (!(await sendToPrivateCa(mailUrl, request, ca))) throw failed();
-        return;
+        status = await sendToPrivateCa(mailUrl, request, ca);
+      } else {
+        const response = await fetcher(mailUrl, request);
+        await response.body?.cancel();
+        status = response.status;
       }
-      const response = await fetcher(mailUrl, request);
-      await response.body?.cancel();
-      if (!response.ok) throw failed();
+      if (status < 200 || status >= 300) throw failed(status);
     },
     provision: (browser, email) => requestRegistration(socketPath, browser, email),
   };
