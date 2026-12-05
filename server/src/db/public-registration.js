@@ -7,6 +7,8 @@ const MINUTE = 60_000;
 const MAIL_AGE = 15 * MINUTE;
 export const REGISTRATION_AGE = 30 * 60;
 const HOUR = 60 * MINUTE;
+export const REGISTRATION_CLEANUP_GRACE = 20 * HOUR;
+const ENROLLMENT_WINDOW = REGISTRATION_AGE * 1000;
 const HOURLY_LIMIT = 30;
 const token = () => randomBytes(32).toString('base64url');
 export const validRegistrationToken = value => typeof value === 'string' && /^[A-Za-z0-9_-]{43}$/.test(value);
@@ -52,10 +54,13 @@ export function createPublicRegistration(db, { issuer, vault, identities, now, s
       db.prepare('UPDATE public_registrations SET email_enc = NULL, code_hash = NULL, browser_hash = NULL WHERE expires_at <= ? AND attempted = 1').run(at);
       const row = byEmail.get(key);
       if ((row && (row.cleanup_started_at !== null || row.expires_at > at)) || db.prepare('SELECT count(*) AS n FROM registration_mail_attempts').get().n >= HOURLY_LIMIT) return false;
+      if (row?.attempted && at + MAIL_AGE + ENROLLMENT_WINDOW > (row.first_attempt_expires_at ?? row.expires_at) + REGISTRATION_CLEANUP_GRACE) return false;
       db.prepare(`INSERT INTO public_registrations
         (email_hash, email_enc, code_hash, provider_subject, requested_at, expires_at, phase)
         VALUES (?, ?, ?, ?, ?, ?, 'pending') ON CONFLICT(email_hash) DO UPDATE SET
         email_enc=excluded.email_enc, code_hash=excluded.code_hash, browser_hash=NULL,
+        first_attempt_expires_at=coalesce(public_registrations.first_attempt_expires_at,
+          CASE WHEN public_registrations.attempted=1 THEN public_registrations.expires_at END),
         requested_at=excluded.requested_at, expires_at=excluded.expires_at, phase='pending'`).run(
         key, vault.seal(email, addressContext(key)), digest('code', code), randomUUID(), at, at + MAIL_AGE);
       db.prepare('INSERT INTO registration_mail_attempts (at) VALUES (?)').run(at);
@@ -69,12 +74,17 @@ export function createPublicRegistration(db, { issuer, vault, identities, now, s
     const browser = token();
     const hash = digest('browser', browser);
     const email = transaction(db, () => {
-      const row = byCode.get(digest('code', code), now());
+      const at = now();
+      const row = byCode.get(digest('code', code), at);
       if (!row) throw unavailable();
+      const expiresAt = at + ENROLLMENT_WINDOW;
+      const firstAttemptExpiresAt = row.first_attempt_expires_at ?? (row.attempted ? row.expires_at : expiresAt);
+      if (expiresAt > firstAttemptExpiresAt + REGISTRATION_CLEANUP_GRACE) throw unavailable();
       const email = vault.open(row.email_enc, addressContext(row.email_hash));
       if (!identities.canRegister(email)) throw unavailable();
       db.prepare(`UPDATE public_registrations SET phase='provisioning', attempted=1, code_hash=NULL,
-        email_enc=NULL, browser_hash=?, expires_at=? WHERE email_hash=?`).run(hash, now() + REGISTRATION_AGE * 1000, row.email_hash);
+        email_enc=NULL, browser_hash=?, expires_at=?, first_attempt_expires_at=coalesce(first_attempt_expires_at, ?)
+        WHERE email_hash=?`).run(hash, expiresAt, firstAttemptExpiresAt, row.email_hash);
       return email;
     });
     let enrollmentCode;

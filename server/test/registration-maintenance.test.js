@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
@@ -54,20 +54,29 @@ test('registration maintenance reconciles expired records, interrupted sends and
       users.set(row.id, user);
       return Response.json(user, { status: 201 });
     }
+    assert.notEqual(options.method, 'DELETE', 'never use ordinary user deletion');
+    if (subject === 'expire-grocery-enrollment') {
+      assert.equal(options.method, 'POST');
+      const { subject: id, username, groupId, emailSha256 } = JSON.parse(options.body);
+      if (faults.olderIssuer === id) return new Response(null, { status: 404 });
+      if (faults.concurrentPasskey === id) credentials.add(id);
+      const account = users.get(id);
+      if (credentials.has(id) || !account || account.username !== username ||
+          account.userGroups[0].id !== groupId || createHash('sha256').update(account.email).digest('hex') !== emailSha256) {
+        return new Response(null, { status: 409 });
+      }
+      deletions.push(id);
+      users.delete(id);
+      if (faults.lostAcknowledgement === id) throw new Error('test response lost after removal');
+      return new Response(null, { status: 204 });
+    }
     const user = users.get(subject);
     if (!user) return new Response(null, { status: 404 });
     if (action === 'one-time-access-token') return Response.json({ token: 'TestCode0001' }, { status: 201 });
-    if (action === 'webauthn-credentials') {
-      await faults.beforeCredentialRead?.(subject);
-      return Response.json(credentials.has(subject) ? [{}] : []);
-    }
-    if (options.method === 'DELETE') {
-      deletions.push(subject);
-      users.delete(subject);
-      if (faults.lostAcknowledgement === subject) throw new Error('test response lost after removal');
-      return new Response(null, { status: 204 });
-    }
-    return Response.json(user);
+    assert.equal(action, undefined);
+    const response = Response.json(user);
+    await faults.afterUserRead?.(subject);
+    return response;
   };
   const start = async filename => {
     server = await startRegistrationProvisioner({
@@ -117,6 +126,8 @@ test('registration maintenance reconciles expired records, interrupted sends and
   const late = await createAttempt('late');
   const otherIssuer = await createAttempt('other-issuer');
   const restored = await createAttempt('restored', { remotelyCreated: false });
+  const concurrentPasskey = await createAttempt('concurrent-passkey');
+  const olderIssuer = await createAttempt('older-issuer');
 
   const registration = createPublicRegistration(db, {
     issuer, vault, now: () => time, identities: { canRegister: () => true }, services: { hashKey, sendEmail: async () => {} },
@@ -152,7 +163,9 @@ test('registration maintenance reconciles expired records, interrupted sends and
 
   time += 25 * hour;
   faults.lostAcknowledgement = lost.subject;
-  faults.beforeCredentialRead = subject => {
+  faults.concurrentPasskey = concurrentPasskey.subject;
+  faults.olderIssuer = olderIssuer.subject;
+  faults.afterUserRead = subject => {
     if (subject !== late.subject) return;
     const ownerRegistration = createPublicRegistration(db, {
       issuer, vault, now: () => time, identities: { canRegister: () => true },
@@ -172,15 +185,19 @@ test('registration maintenance reconciles expired records, interrupted sends and
   assert.equal(readyRow(bound.subject), undefined);
   assert.equal(readyRow(late.subject), undefined);
   assert.ok(readyRow(lost.subject)?.cleanup_started_at);
-  for (const { subject } of [bound, late, mismatched, hasPasskey, otherIssuer, restored]) assert.ok(users.has(subject));
-  assert.deepEqual(reports.at(-1), { event: 'registration_cleanup_overdue', count: 5 });
+  for (const { subject } of [bound, late, mismatched, hasPasskey, otherIssuer, restored, concurrentPasskey, olderIssuer]) {
+    assert.ok(users.has(subject));
+  }
+  assert.ok(credentials.has(concurrentPasskey.subject));
+  assert.ok(readyRow(olderIssuer.subject), '404 at the new route does not prove that the account is gone');
+  assert.deepEqual(reports.at(-1), { event: 'registration_cleanup_overdue', count: 7 });
 
   await new Promise(resolve => server.close(resolve));
   await start(snapshot);
   await maintenance();
   assert.equal(readyRow(lost.subject), undefined);
   assert.equal(deletions.filter(subject => subject === lost.subject).length, 1);
-  assert.deepEqual(reports.at(-1), { event: 'registration_cleanup_overdue', count: 4 });
+  assert.deepEqual(reports.at(-1), { event: 'registration_cleanup_overdue', count: 6 });
 
   // Simulate a still-running provisioner while maintenance catches up after a long interruption.
   const inflight = await createAttempt('inflight', { remotelyCreated: false });
@@ -204,4 +221,64 @@ test('registration maintenance reconciles expired records, interrupted sends and
   await maintenance();
   assert.equal(readyRow(inflight.subject), undefined);
   assert.ok(!users.has(inflight.subject));
+});
+
+test('new mail and reconfirmation preserve the first enrollment expiration and cleanup deadline', async t => {
+  const folder = await mkdtemp(path.join(os.tmpdir(), 'grocery-registration-deadline-'));
+  const db = await openDatabase(path.join(folder, 'grocery.db'));
+  t.after(async () => {
+    db.close();
+    await rm(folder, { recursive: true, force: true });
+  });
+  const sent = [];
+  const reconciled = [];
+  const reports = [];
+  const hashKey = randomBytes(32);
+  const email = 'deadline@example.test';
+  const row = () => db.prepare('SELECT * FROM public_registrations').get();
+  let time = Date.UTC(2026, 1, 5);
+  let available = false;
+  const registration = createPublicRegistration(db, {
+    issuer: 'https://fixture-issuer.example.test', vault: createVault({ GROCERY_MASTER_KEY: newMasterKey() }),
+    now: () => time, identities: { canRegister: () => true },
+    services: { hashKey, sendEmail: async (_email, code) => sent.push(code), provision: async () => 'TestCode0001' },
+  });
+  const sweep = createRegistrationMaintenance(db, {
+    now: () => time, reconcile: subject => { if (subject) reconciled.push(subject); return available; },
+    report: record => reports.push(record),
+  });
+  registration.request(email);
+  const first = await registration.confirm(sent[0]);
+  const expiration = row().expires_at;
+  const subject = row().provider_subject;
+  assert.equal(row().first_attempt_expires_at, expiration);
+  time = expiration + hour;
+  registration.request(email);
+  assert.ok(row().expires_at > expiration);
+  await registration.confirm(sent[1]);
+  assert.equal(row().first_attempt_expires_at, expiration);
+  assert.equal(row().provider_subject, subject);
+
+  time = expiration + 19.5 * hour;
+  registration.request(email);
+  assert.equal(sent.length, 2, 'new mail may not open an enrollment past the first cleanup window');
+  await sweep();
+  assert.deepEqual(reconciled, []);
+
+  time = expiration + 20 * hour;
+  await sweep();
+  assert.deepEqual(reconciled, [subject]);
+  assert.equal(row().cleanup_started_at, time);
+  assert.throws(() => registration.finish(first.browser, { subject, email, passkey: true }), { code: 'FORBIDDEN' });
+  time = expiration + 24 * hour;
+  await sweep();
+  assert.deepEqual(reports, [{ event: 'registration_cleanup_overdue', count: 1 }]);
+  registration.request(email);
+  assert.equal(sent.length, 2);
+  available = true;
+  await sweep();
+  assert.equal(row(), undefined);
+  registration.request(email);
+  assert.equal(sent.length, 3);
+  assert.notEqual(row().provider_subject, subject);
 });

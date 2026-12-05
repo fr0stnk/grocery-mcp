@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { registrationDigest, registrationEmail } from '../db/public-registration.js';
 
@@ -35,8 +36,7 @@ export function createRegistrationCleanup({ centralFile, issuer, group, hashKey,
     });
   }
 
-  function owns(user, record, subject) {
-    const email = registrationEmail(user?.email);
+  function owns(user, email, record, subject) {
     return user?.id === subject && user.username === record.username && user.isAdmin === false && user.disabled === false &&
       user.emailVerified === true && user.userGroups?.length === 1 && user.userGroups[0]?.id === group &&
       !!email && registrationDigest(hashKey, 'email', email) === record.email_hash;
@@ -71,16 +71,9 @@ export function createRegistrationCleanup({ centralFile, issuer, group, hashKey,
         await account.body?.cancel();
         return 409;
       }
-      if (!owns(await account.json(), record, subject)) return 409;
-
-      const credentials = await request(`/${subject}/webauthn-credentials`);
-      if (credentials.status !== 200) {
-        await credentials.body?.cancel();
-        return 409;
-      }
-      // A Pocket passkey without a Grocery binding can also indicate skew between restored snapshots.
-      const currentCredentials = await credentials.json();
-      if (!Array.isArray(currentCredentials) || currentCredentials.length) return 409;
+      const user = await account.json();
+      const email = registrationEmail(user?.email);
+      if (!owns(user, email, record, subject)) return 409;
 
       const latest = state(subject);
       if (latest.bound) {
@@ -89,9 +82,12 @@ export function createRegistrationCleanup({ centralFile, issuer, group, hashKey,
       }
       if (latest.hasBinding || latest.enrollment?.cleanup_started_at !== row.cleanup_started_at ||
           latest.enrollment.email_hash !== row.email_hash || latest.enrollment.expires_at !== row.expires_at) return 409;
-      const deleted = await request('/' + subject, undefined, 'DELETE');
+      const deleted = await request('/expire-grocery-enrollment', {
+        subject, username: record.username, groupId: group, emailSha256: createHash('sha256').update(email).digest('hex'),
+      });
       await deleted.body?.cancel();
-      if (deleted.status !== 204 && deleted.status !== 404) return 503;
+      // Older issuers return 404 for the conditional route. Only GET of the exact user proves absence.
+      if (deleted.status !== 204) return deleted.status === 409 ? 409 : 503;
       complete.run(now(), subject);
       return 204;
     } finally { activeSubjects.delete(subject); }

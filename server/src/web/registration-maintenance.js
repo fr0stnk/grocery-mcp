@@ -3,9 +3,9 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { hasCentralWriteGuard } from '../db/central-write-guard.js';
 import { databaseFile, openDatabase, transaction } from '../db/database.js';
+import { REGISTRATION_CLEANUP_GRACE } from '../db/public-registration.js';
 import { registrationSocket } from './registration-services.js';
 
-const cleanupGrace = 20 * 60 * 60_000;
 const cleanupDeadline = 24 * 60 * 60_000;
 const interval = 5 * 60_000;
 const log = record => console.warn(JSON.stringify(record));
@@ -31,19 +31,20 @@ export function createRegistrationMaintenance(db, { reconcile, now = Date.now, r
   const redact = db.prepare(`UPDATE public_registrations SET email_enc=NULL, code_hash=NULL, browser_hash=NULL
     WHERE attempted=1 AND expires_at<=? AND (email_enc IS NOT NULL OR code_hash IS NOT NULL OR browser_hash IS NOT NULL)`);
   const candidates = db.prepare(`SELECT provider_subject AS subject FROM public_registrations
-    WHERE attempted=1 AND expires_at<=?
-    ORDER BY coalesce(cleanup_checked_at, 0), expires_at LIMIT 16`);
+    WHERE attempted=1 AND expires_at<=? AND coalesce(first_attempt_expires_at, expires_at)<=?
+    ORDER BY coalesce(cleanup_checked_at, 0), coalesce(first_attempt_expires_at, expires_at) LIMIT 16`);
   const claim = db.prepare(`UPDATE public_registrations SET cleanup_started_at=coalesce(cleanup_started_at, ?), cleanup_checked_at=?
     WHERE provider_subject=?`);
   const finalized = db.prepare('DELETE FROM public_registrations WHERE provider_subject=? AND cleanup_started_at IS NOT NULL');
-  const overdue = db.prepare('SELECT count(*) AS total FROM public_registrations WHERE attempted=1 AND expires_at<=?');
+  const overdue = db.prepare(`SELECT count(*) AS total FROM public_registrations
+    WHERE attempted=1 AND coalesce(first_attempt_expires_at, expires_at)<=?`);
 
   return async () => {
     const at = now();
     const subjects = transaction(db, () => {
       removeExpired.run(at);
       redact.run(at);
-      const queued = candidates.all(at - cleanupGrace);
+      const queued = candidates.all(at, at - REGISTRATION_CLEANUP_GRACE);
       for (const { subject } of queued) claim.run(at, at, subject);
       return queued;
     });
