@@ -36,6 +36,9 @@ Add tests for new behavior. Tests use the fixtures in `server/test/fixtures/` an
 
 ## Changes
 
+- Start a feature or fix branch from the latest `origin/main`. Push that branch and open a pull request against `main`.
+- Use the pull request to resolve conflicts, update the branch when GitHub requires it, and review the checks relevant to the changed files. Some workflows run only for matching paths. A missing required check is a workflow configuration issue to fix through a pull request.
+- Merge through GitHub after the applicable checks and reviews pass. Use the same workflow for code, version bumps, and deployment configuration.
 - Keep each pull request focused on one change.
 - Update the affected README files in the same pull request: the root README, `server/`, `scripts/` or `tunnel/`.
 - Write commit messages that say what changed, why, and how it was verified.
@@ -55,16 +58,24 @@ Releases follow [Semantic Versioning](https://semver.org): `MAJOR.MINOR.PATCH`, 
 
 While the version is `0.x`, the interfaces are still settling. A breaking change then bumps MINOR instead of MAJOR, as Semantic Versioning allows for initial development, and the release notes must call it out. Release `1.0.0` once the tools and settings are stable, and apply the table strictly from then on.
 
-To release, from a clean `main`:
+Include the version bump in the feature or fix pull request, or submit a separate release pull request if the version still needs a bump. Run the checks and merge through GitHub. From the repository root, fetch the remote and resolve the landed commit of the pull request carrying that version. Replace `123` with its number:
 
 ```sh
-cd server && npm version minor --no-git-tag-version && cd ..   # or major / patch
-git commit -am "Release v$(node -p "require('./server/package.json').version")"
-git tag -a "v$(node -p "require('./server/package.json').version")" -m "Release notes summary"
-git push origin main --follow-tags
+git fetch origin main --tags
+release_pr=123
+release_commit=$(gh pr view "$release_pr" --json mergeCommit --jq '.mergeCommit.oid')
+git merge-base --is-ancestor "$release_commit" origin/main
 ```
 
-The tag builds and publishes the images, creates the GitHub release, and deploys it to the server once the images are published.
+Once the ancestry check succeeds and CI for that exact commit is green, create its version tag and push the tag:
+
+```sh
+version=$(git show "$release_commit:server/package.json" | node -p "JSON.parse(require('node:fs').readFileSync(0, 'utf8')).version")
+git tag -a "v$version" "$release_commit" -m "Release v$version"
+git push origin "refs/tags/v$version"
+```
+
+The tag starts image publication and the release workflow. The paired Sentinel and Raspberry Pi deployment uses the [two-host rollout procedure](deploy/README.md).
 
 ## Images
 
