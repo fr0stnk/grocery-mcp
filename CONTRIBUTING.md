@@ -41,6 +41,7 @@ Add tests for new behavior. Tests use the fixtures in `server/test/fixtures/` an
 - Merge through GitHub after the applicable checks and reviews pass. Use the same workflow for code, version bumps, and deployment configuration.
 - Keep each pull request focused on one change.
 - Update the affected README files in the same pull request: the root README, `server/`, `scripts/` or `tunnel/`.
+- For changes to architecture, releases, or user-facing workflows, note which [project Wiki](https://github.com/fr0stnk/grocery-mcp/wiki) pages need updating. Update them after verifying the change. Confirm the deployment before updating availability for the hosted service.
 - Write commit messages that say what changed, why, and how it was verified.
 - Write comments only for non-obvious constraints or decisions.
 - Keep personal data out of code, examples and docs: account emails, store IDs, hostnames, tokens and real basket contents.
