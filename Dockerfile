@@ -40,7 +40,8 @@ COPY --from=shufersal --chown=node:node /app /app/upstream/shufersal-cart
 COPY --from=server-deps /app/node_modules /app/server/node_modules
 COPY --chown=node:node server/package.json /app/server/
 COPY --chown=node:node server/src /app/server/src
-RUN install -d -m 0700 -o node -g node /data/rami-levy /data/shufersal /data/grocery
+RUN install -d -m 0700 -o node -g node /data/rami-levy /data/shufersal /data/grocery \
+    /data/grocery-registration-ipc /data/grocery-registration-store
 # Set by CI and reported by server_info, serverInfo and /health. Kept last so
 # they do not invalidate the cached layers above.
 ARG GROCERY_COMMIT=""

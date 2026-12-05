@@ -1,0 +1,34 @@
+# Optional Unix-socket provisioner for the public registration pilot.
+services:
+  personal-account:
+    volumes:
+      - registration-ipc:/data/grocery-registration-ipc:ro
+
+  registration-provisioner:
+    image: ${GROCERY_PINNED_IMAGE:?Use a GHCR digest or SHA tag}
+    command: ["node", "src/web/registration-provisioner.js"]
+    profiles: [registration]
+    network_mode: host
+    restart: unless-stopped
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      GROCERY_REGISTRATION_POCKET_ID_ADMIN: ${GROCERY_REGISTRATION_POCKET_ID_ADMIN:?Set the private loopback admin upstream}
+      GROCERY_REGISTRATION_POCKET_ID_GROUP: ${GROCERY_REGISTRATION_POCKET_ID_GROUP:?Set the fixed enrollment group}
+      GROCERY_REGISTRATION_POCKET_ID_KEY_FILE: /run/secrets/pocket_id_registration_key
+      GROCERY_REGISTRATION_HASH_KEY: ${GROCERY_REGISTRATION_HASH_KEY:?Set the shared enrollment MAC key}
+    volumes:
+      - sqlite:/data/grocery:ro
+      - registration-ipc:/data/grocery-registration-ipc
+      - registration-store:/data/grocery-registration-store
+    secrets: [pocket_id_registration_key]
+
+volumes:
+  registration-ipc:
+  registration-store:
+
+secrets:
+  pocket_id_registration_key:
+    file: ${GROCERY_REGISTRATION_POCKET_ID_KEY_FILE:?Set the private Pocket ID API key file path}

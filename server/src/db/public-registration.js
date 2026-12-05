@@ -9,24 +9,26 @@ export const REGISTRATION_AGE = 30 * 60;
 const HOUR = 60 * MINUTE;
 const HOURLY_LIMIT = 30;
 const token = () => randomBytes(32).toString('base64url');
-const validToken = value => typeof value === 'string' && /^[A-Za-z0-9_-]{43}$/.test(value);
+export const validRegistrationToken = value => typeof value === 'string' && /^[A-Za-z0-9_-]{43}$/.test(value);
+export const registrationDigest = (key, kind, value) => createHmac('sha256', key).update(kind + '\0' + value).digest('hex');
+export const validPocketCode = code => typeof code === 'string' && /^[A-Za-z0-9]{12}$/.test(code);
 const unavailable = () => new StoreError('Registration could not be completed. Start again after the enrollment window expires.', 'FORBIDDEN');
-const addressOf = input => {
+export const registrationEmail = input => {
   const email = normalizeIdentityEmail(input);
   return email?.length <= 120 && /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i.test(email) ? email : null;
 };
 
 export function createPublicRegistration(db, { issuer, vault, identities, now, services }) {
-  const digest = (kind, value) => createHmac('sha256', services.hashKey).update(kind + '\0' + value).digest('hex');
+  const digest = (kind, value) => registrationDigest(services.hashKey, kind, value);
   const addressContext = key => 'public_registrations:' + key;
   const byEmail = db.prepare('SELECT * FROM public_registrations WHERE email_hash = ?');
   const byCode = db.prepare("SELECT * FROM public_registrations WHERE code_hash = ? AND phase = 'pending' AND expires_at > ?");
   const byBrowser = db.prepare("SELECT * FROM public_registrations WHERE browser_hash = ? AND phase = 'ready' AND expires_at > ?");
-  const ready = browser => validToken(browser) && byBrowser.get(digest('browser', browser), now());
+  const ready = browser => validRegistrationToken(browser) && byBrowser.get(digest('browser', browser), now());
   const bySubject = db.prepare('SELECT 1 FROM identities WHERE issuer = ? AND subject = ?');
 
   function request(input) {
-    const email = addressOf(input);
+    const email = registrationEmail(input);
     if (!email || !identities.canRegister(email)) return;
     const key = digest('email', email);
     const code = token();
@@ -50,20 +52,20 @@ export function createPublicRegistration(db, { issuer, vault, identities, now, s
   }
 
   async function confirm(code) {
-    if (!validToken(code)) throw unavailable();
+    if (!validRegistrationToken(code)) throw unavailable();
     const browser = token();
     const hash = digest('browser', browser);
-    const { row, email } = transaction(db, () => {
+    const email = transaction(db, () => {
       const row = byCode.get(digest('code', code), now());
       if (!row) throw unavailable();
       const email = vault.open(row.email_enc, addressContext(row.email_hash));
       if (!identities.canRegister(email)) throw unavailable();
       db.prepare(`UPDATE public_registrations SET phase='provisioning', attempted=1, code_hash=NULL,
         email_enc=NULL, browser_hash=?, expires_at=? WHERE email_hash=?`).run(hash, now() + REGISTRATION_AGE * 1000, row.email_hash);
-      return { row, email };
+      return email;
     });
     let enrollmentCode;
-    try { enrollmentCode = await services.provision(row.provider_subject, email, Boolean(row.attempted)); }
+    try { enrollmentCode = await services.provision(browser, email); }
     catch { throw unavailable(); }
     const promoted = db.prepare(`UPDATE public_registrations SET phase='ready'
       WHERE browser_hash=? AND phase='provisioning' AND expires_at>?`).run(hash, now());
@@ -74,7 +76,7 @@ export function createPublicRegistration(db, { issuer, vault, identities, now, s
   function finish(browser, { subject, email: providerEmail, passkey }) {
     return transaction(db, () => {
       const enrollment = ready(browser);
-      const email = addressOf(providerEmail);
+      const email = registrationEmail(providerEmail);
       if (!enrollment || passkey !== true || subject !== enrollment.provider_subject || !email ||
           digest('email', email) !== enrollment.email_hash || !identities.canRegister(email) || bySubject.get(issuer, subject)) throw unavailable();
       const userId = randomUUID();

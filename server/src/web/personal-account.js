@@ -321,7 +321,7 @@ export async function startPersonalAccount(env = process.env, { now = Date.now, 
   const members = parseMembers(env.GROCERY_OAUTH_USERS);
   const allowPublicRegistration = env.GROCERY_PUBLIC_REGISTRATION === '1';
   if (allowPublicRegistration && env.GROCERY_STORE_ACCOUNT_ROUTING !== '1') throw new Error('Public registration requires scoped store account routing');
-  const services = allowPublicRegistration ? registrationServices(env, issuer, origin, fetcher) : null;
+  const services = allowPublicRegistration ? registrationServices(env, origin, fetcher) : null;
   const db = await openDatabase(databaseFile(env));
   try {
     if (hasCentralWriteGuard(db)) throw new Error('The personal account requires writable central data on Sentinel');

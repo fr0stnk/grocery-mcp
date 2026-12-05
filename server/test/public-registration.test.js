@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { stat } from 'node:fs/promises';
+import http from 'node:http';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 import { createTokenVerifier } from '../src/auth.js';
 import { createSentinelPeerDispatcher } from '../src/cutover.js';
 import { createRemoteSignIn, createSentinelAccountOperations } from '../src/cutover-accounts.js';
 import { signIn } from '../src/db/identities.js';
+import { registrationDigest } from '../src/db/public-registration.js';
 import { createStoreSelections } from '../src/db/store-access.js';
 import { storeAccountsFor } from '../src/db/people.js';
 import { createPiStoreRouter } from '../src/pi-store-routing.js';
@@ -224,6 +228,7 @@ test('expired or interrupted registration retries reuse its own provider identit
 
   time += 30 * 60_000;
   enrollment.failCreateResponse = false;
+  await stand.restartProvisioner();
   await stand.restart();
   assert.equal((await post(root, { email: address })).status, 202);
   const second = emailCode(await waitForMail(stand, 2));
@@ -260,4 +265,75 @@ test('expired or interrupted registration retries reuse its own provider identit
   assert.doesNotMatch(await (await request('/account')).text(), /Create an account/);
   assert.equal((await (await begin(lock.provider_subject)).complete()).status, 403);
   assert.equal((await (await begin('owner')).complete()).status, 303);
+});
+
+test('the socket admits one verified enrollment and cannot adopt another Pocket ID user', async t => {
+  let time = Date.now();
+  const stand = await personalAccountStand({ now: () => time, registration: true });
+  t.after(() => stand.close());
+  const { db, env, registration: { users, enrollment } } = stand;
+  const socketPath = env.GROCERY_REGISTRATION_SOCKET;
+  assert.equal((await stat(socketPath)).mode & 0o777, 0o600);
+  assert.ok(!Object.keys(env).some(name => name.includes('POCKET_ID')));
+  const key = Buffer.from(env.GROCERY_REGISTRATION_HASH_KEY, 'base64');
+  const digest = (kind, value) => registrationDigest(key, kind, value);
+  const email = 'scope@example.test';
+  const subject = randomUUID();
+  const browser = randomBytes(32).toString('base64url');
+  const otherBrowser = randomBytes(32).toString('base64url');
+  const add = db.prepare(`INSERT INTO public_registrations
+    (email_hash, browser_hash, provider_subject, requested_at, expires_at, attempted, phase) VALUES (?,?,?,?,?,1,?)`);
+  const update = db.prepare('UPDATE public_registrations SET phase = ?, browser_hash = ?, expires_at = ? WHERE provider_subject = ?');
+  const invoke = (body, path = '/provision', type = 'application/json') => new Promise((resolve, reject) => {
+    const request = http.request({ socketPath, path, method: 'POST', headers: { 'content-type': type } }, async response => {
+      try {
+        let data = '';
+        for await (const chunk of response) data += chunk;
+        resolve({ status: response.statusCode, data: JSON.parse(data) });
+      } catch (error) { reject(error); }
+    });
+    request.on('error', reject);
+    request.end(JSON.stringify(body));
+  });
+  const payload = { browser, email };
+  add.run(digest('email', email), digest('browser', browser), subject, time, time + 60_000, 'pending');
+  assert.equal((await invoke(payload)).status, 403);
+  assert.equal((await invoke(payload, '/api/users')).status, 404);
+  assert.equal((await invoke(payload, '/provision', 'text/plain')).status, 415);
+  for (const extra of [{ subject }, { role: 'owner' }, { userGroupIds: [] }, { issuer: stand.issuer }]) {
+    assert.equal((await invoke({ ...payload, ...extra })).status, 400);
+  }
+  update.run('provisioning', digest('browser', browser), time + 60_000, subject);
+  assert.equal((await invoke({ browser, email: 'another@example.test' })).status, 403);
+  assert.equal((await invoke({ email, browser: otherBrowser })).status, 403);
+  const replies = await Promise.all([invoke(payload), invoke(payload)]);
+  assert.deepEqual(replies.map(reply => reply.status).sort(), [200, 409]);
+  assert.deepEqual(Object.keys(replies.find(reply => reply.status === 200).data), ['code']);
+  assert.equal(enrollment.creates, 1);
+  assert.equal(enrollment.codes, 1);
+  const created = users.get(subject);
+  assert.notEqual(created.username, 'grocery-' + subject);
+  assert.equal(created.userGroups.length, 1);
+  await stand.restartProvisioner();
+  assert.equal((await invoke(payload)).status, 409);
+
+  // The upstream ID is the same, but the account no longer carries the broker's private creation marker.
+  time += 30 * 60_000;
+  users.set(subject, { ...created, username: 'different-account' });
+  update.run('provisioning', digest('browser', otherBrowser), time + 60_000, subject);
+  assert.equal((await invoke({ email, browser: otherBrowser })).status, 503);
+  assert.equal(enrollment.reads, 1);
+  assert.equal(enrollment.codes, 1);
+  assert.equal(enrollment.creates, 1);
+  assert.equal((await invoke(payload)).status, 403);
+
+  const foreignSubject = randomUUID();
+  const next = randomBytes(32).toString('base64url');
+  const foreignEmail = 'different@example.test';
+  users.set(foreignSubject, { ...created, id: foreignSubject, email: foreignEmail, username: 'grocery-' + foreignSubject });
+  add.run(digest('email', foreignEmail), digest('browser', next), foreignSubject, time, time + 60_000, 'provisioning');
+  assert.equal((await invoke({ browser: next, email: foreignEmail })).status, 503);
+  assert.equal(enrollment.reads, 1);
+  assert.equal(enrollment.codes, 1);
+  assert.equal(enrollment.creates, 2);
 });

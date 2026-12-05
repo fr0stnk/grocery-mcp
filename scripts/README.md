@@ -22,7 +22,7 @@ During cutover the Pi service requires its guard and Sentinel requires a writabl
 
 The personal account pilot has a separate local HTTPS stand and acceptance command under `server/`. Both use a test OIDC issuer and disposable Sentinel and Pi databases. [Run the personal account stand](../server/README.md#personal-account-stand)
 
-Run `node --test test/public-registration.test.js` from `server/` for public account enrollment. The local HTTPS fixture captures test mail and exercises email confirmation, passkey claims, repeat attempts and scoped MCP access on disposable databases. [Public registration setup](../deploy/README.md#public-registration)
+Run `node --test test/public-registration.test.js` from `server/` for public account enrollment. The local HTTPS fixture captures test mail and exercises email confirmation, passkey claims, repeat attempts, the private provisioner socket and scoped MCP access on disposable databases. [Public registration setup](../deploy/README.md#public-registration)
 
 The store account routing stand uses the same test issuer and starts both private peers. Run `npm run test:store-routing` from `server/` to verify selection, account-specific prices, keyed replays, guard migration and restoration of the two fixture carts. [Run the routing stand](../server/README.md#store-account-routing-stand)
 

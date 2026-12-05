@@ -17,6 +17,7 @@ import { saveProfile } from '../../src/db/profile.js';
 import { createVault, newMasterKey } from '../../src/db/vault.js';
 import { startAccountServer } from '../../src/web/account.js';
 import { startPersonalAccount } from '../../src/web/personal-account.js';
+import { startRegistrationProvisioner } from '../../src/web/registration-provisioner.js';
 import { SHUFERSAL_CREDENTIALS } from '../../src/web/pi-shufersal-login.js';
 
 export const personas = {
@@ -98,32 +99,6 @@ function fixtureIssuer(tls, registration) {
       mail.push(JSON.parse(await requestBody(req)));
       return json({}, enrollment.failMail ? 503 : 202);
     }
-    if (registration && (url.pathname === '/api/users' || url.pathname.startsWith('/api/users/'))) {
-      if (req.headers['x-api-key'] !== 'fixture-pocket-key') return json({}, 401);
-      const [, , , id, action] = url.pathname.split('/');
-      const user = users.get(id);
-      if (req.method === 'POST' && !id) {
-        enrollment.creates++;
-        const { id, username, email, emailVerified, isAdmin, disabled, userGroupIds } = JSON.parse(await requestBody(req));
-        if (username !== 'grocery-' + id || emailVerified !== true || isAdmin !== false || disabled !== false ||
-            userGroupIds?.length !== 1 || userGroupIds[0] !== registrationGroup) return json({}, 400);
-        if (users.has(id) || [...users.values()].some(user => user.email === email)) return json({}, 409);
-        const created = { id, username, email, emailVerified, isAdmin, disabled, userGroups: [{ id: registrationGroup }] };
-        users.set(id, created);
-        return enrollment.failCreateResponse ? req.destroy() : json(created, 201);
-      }
-      if (req.method === 'GET' && !action) {
-        enrollment.reads++;
-        return user ? json(user) : json({}, 404);
-      }
-      if (req.method === 'POST' && action === 'one-time-access-token' && user) {
-        const { ttl } = JSON.parse(await requestBody(req));
-        if (ttl !== '20m') return json({}, 400);
-        enrollment.codes++;
-        return json({ token: 'TestCode0001' }, 201);
-      }
-      return json({}, 404);
-    }
     if (url.pathname === '/authorize') {
       const params = url.searchParams;
       if (params.get('client_id') !== 'grocery-fixture' || params.get('redirect_uri') !== server.redirectUri ||
@@ -180,7 +155,38 @@ function fixtureIssuer(tls, registration) {
     }
     return json({ error: 'not_found' }, 404);
   });
-  return { server, calls, base, mcpToken, users, mail, enrollment };
+  const admin = http.createServer(async (req, res) => {
+    const url = new URL(req.url, 'http://127.0.0.1');
+    const json = (value, status = 200) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(value)); };
+    if (url.pathname === '/api/users' || url.pathname.startsWith('/api/users/')) {
+      if (req.headers['x-api-key'] !== 'fixture-pocket-key') return json({}, 401);
+      const [, , , id, action] = url.pathname.split('/');
+      const user = users.get(id);
+      if (req.method === 'POST' && !id) {
+        enrollment.creates++;
+        const { id, username, email, emailVerified, isAdmin, disabled, userGroupIds } = JSON.parse(await requestBody(req));
+        if (!/^grocery-[a-f0-9]{32}$/.test(username) || emailVerified !== true || isAdmin !== false || disabled !== false ||
+            userGroupIds?.length !== 1 || userGroupIds[0] !== registrationGroup) return json({}, 400);
+        if (users.has(id) || [...users.values()].some(user => user.email === email)) return json({}, 409);
+        const created = { id, username, email, emailVerified, isAdmin, disabled, userGroups: [{ id: registrationGroup }] };
+        users.set(id, created);
+        return enrollment.failCreateResponse ? req.destroy() : json(created, 201);
+      }
+      if (req.method === 'GET' && !action) {
+        enrollment.reads++;
+        return user ? json(user) : json({}, 404);
+      }
+      if (req.method === 'POST' && action === 'one-time-access-token' && user) {
+        const { ttl } = JSON.parse(await requestBody(req));
+        if (ttl !== '20m') return json({}, 400);
+        enrollment.codes++;
+        return json({ token: 'TestCode0001' }, 201);
+      }
+      return json({}, 404);
+    }
+    return json({}, 404);
+  });
+  return { server, admin, calls, base, mcpToken, users, mail, enrollment };
 }
 
 export async function personalAccountStand({ now = Date.now, statusNow, provision, registration = false } = {}) {
@@ -239,8 +245,8 @@ export async function personalAccountStand({ now = Date.now, statusNow, provisio
     if (registration) Object.assign(env, {
       GROCERY_PUBLIC_REGISTRATION: '1', GROCERY_STORE_ACCOUNT_ROUTING: '1',
       GROCERY_REGISTRATION_MAIL_URL: issuer + '/fixture-mail', GROCERY_REGISTRATION_MAIL_TOKEN: 'fixture-mail-key',
-      GROCERY_REGISTRATION_MAIL_FROM: 'grocery@example.test', GROCERY_REGISTRATION_POCKET_ID_KEY: 'fixture-pocket-key',
-      GROCERY_REGISTRATION_POCKET_ID_GROUP: registrationGroup, GROCERY_REGISTRATION_HASH_KEY: Buffer.alloc(32, 13).toString('base64'),
+      GROCERY_REGISTRATION_MAIL_FROM: 'grocery@example.test', GROCERY_REGISTRATION_SOCKET: path.join(folder, 'provision.sock'),
+      GROCERY_REGISTRATION_HASH_KEY: Buffer.alloc(32, 13).toString('base64'),
     });
     const db = await openDatabase(file);
     databases.push(db);
@@ -265,6 +271,22 @@ export async function personalAccountStand({ now = Date.now, statusNow, provisio
       profiles: createRemoteProfileStore(async request => operations.get(request.op)(request), owner.id) });
     servers.push(legacy);
     stage = await provision?.({ env, origin, issuer, db, pi, piFile, owner, folder });
+    let provisioner;
+    let provisionerEnv;
+    if (registration) {
+      servers.push(provider.admin);
+      const adminPort = await listen(provider.admin);
+      const keyFile = path.join(folder, 'private-key');
+      await fs.writeFile(keyFile, 'fixture-pocket-key', { mode: 0o400 });
+      provisionerEnv = {
+        GROCERY_DATABASE_FILE: file, GROCERY_REGISTRATION_SOCKET: env.GROCERY_REGISTRATION_SOCKET,
+        GROCERY_REGISTRATION_HASH_KEY: env.GROCERY_REGISTRATION_HASH_KEY, GROCERY_REGISTRATION_POCKET_ID_GROUP: registrationGroup,
+        GROCERY_REGISTRATION_POCKET_ID_ADMIN: 'http://127.0.0.1:' + adminPort,
+        GROCERY_REGISTRATION_POCKET_ID_KEY_FILE: keyFile, GROCERY_REGISTRATION_JOURNAL: path.join(folder, 'private', 'enrollments.db'),
+      };
+      provisioner = await startRegistrationProvisioner(provisionerEnv, { now });
+      servers.push(provisioner);
+    }
     const start = async () => {
       account = await startPersonalAccount(env, { now, statusNow, fetcher, requestPi: stage?.requestPi });
       servers.push(account);
@@ -275,6 +297,11 @@ export async function personalAccountStand({ now = Date.now, statusNow, provisio
       legacyUrl: `http://127.0.0.1:${legacy.address().port}/account`, close,
       get privateUrl() { return `http://127.0.0.1:${account.address().port}/account`; },
       async restart() { await closeServer(account); await start(); },
+      async restartProvisioner() {
+        await closeServer(provisioner);
+        provisioner = await startRegistrationProvisioner(provisionerEnv, { now });
+        servers.push(provisioner);
+      },
     };
   } catch (error) {
     await close();

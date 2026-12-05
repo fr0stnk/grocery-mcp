@@ -1,0 +1,35 @@
+# Optional replacement for the Pocket ID vhost once the body-only image is ready.
+# Install the three pocket-id-*.conf includes under /etc/nginx/grocery.
+include /etc/nginx/grocery/pocket-id-log.conf;
+
+upstream pocket_id {
+    server 127.0.0.1:1411;
+}
+
+server {
+    # Use a dedicated bind address/listener for this vhost and its fallback.
+    listen 192.0.2.10:443 ssl default_server;
+    server_name id.example.com;
+
+    ssl_certificate /etc/letsencrypt/live/id.example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/id.example.com/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    client_max_body_size 4m;
+    add_header Strict-Transport-Security "max-age=31536000" always;
+
+    # Native errors can embed the raw HTTP request line. The structured log
+    # retains every request outcome, including upstream 5xx and rate limits.
+    error_log /dev/null;
+    access_log /var/log/nginx/pocket-id-access.log pocket_id_safe;
+    include /etc/nginx/grocery/pocket-id-locations.conf;
+}
+
+server {
+    listen 192.0.2.10:80 default_server;
+    server_name id.example.com;
+    error_log /dev/null;
+    access_log /var/log/nginx/pocket-id-access.log pocket_id_safe;
+    location ^~ /api/one-time-access-token { return 400; }
+    location ^~ /lc/ { return 410; }
+    location / { return 308 https://id.example.com$uri; }
+}
