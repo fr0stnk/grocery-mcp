@@ -1,0 +1,14 @@
+# Optional client-side trust and bearer secret for the existing personal account service.
+services:
+  personal-account:
+    environment:
+      GROCERY_REGISTRATION_MAIL_TOKEN: ""
+      GROCERY_REGISTRATION_MAIL_TOKEN_FILE: /run/secrets/grocery_mail_token
+      GROCERY_REGISTRATION_MAIL_CA_FILE: /run/secrets/grocery_mail_ca
+    secrets: [grocery_mail_token, grocery_mail_ca]
+
+secrets:
+  grocery_mail_token:
+    file: ${GROCERY_REGISTRATION_MAIL_TOKEN_FILE:?Set the host path of Grocery's mail token}
+  grocery_mail_ca:
+    file: ${GROCERY_REGISTRATION_MAIL_CA_FILE:?Set the host path of the relay CA}

@@ -1,10 +1,35 @@
+import { readFileSync } from 'node:fs';
 import http from 'node:http';
+import https from 'node:https';
 import path from 'node:path';
 import { validPocketCode } from '../db/public-registration.js';
 import { httpsUrl } from './browser-oidc.js';
 
 const failed = () => new Error('Registration service unavailable');
 export const registrationSocket = '/data/grocery-registration-ipc/provision.sock';
+
+function privateMailSecret(file, setting) {
+  try {
+    if (!path.isAbsolute(file)) throw failed();
+    const secret = readFileSync(file, 'utf8').trim();
+    if (!secret) throw failed();
+    return secret;
+  } catch {
+    throw new Error(`${setting} must name a readable, nonempty absolute file`);
+  }
+}
+
+function sendToPrivateCa(url, { signal, headers, body }, ca) {
+  return new Promise((resolve, reject) => {
+    const request = https.request(url, { method: 'POST', ca, rejectUnauthorized: true, signal, headers }, response => {
+      response.on('error', () => reject(failed()));
+      response.on('end', () => resolve(response.statusCode >= 200 && response.statusCode < 300));
+      response.resume();
+    });
+    request.on('error', () => reject(failed()));
+    request.end(body);
+  });
+}
 
 export function requestRegistration(socketPath, browser, email) {
   return new Promise((resolve, reject) => {
@@ -35,7 +60,10 @@ export function requestRegistration(socketPath, browser, email) {
 
 export function registrationServices(env, origin, fetcher = fetch) {
   const mailUrl = httpsUrl(env.GROCERY_REGISTRATION_MAIL_URL, 'GROCERY_REGISTRATION_MAIL_URL');
-  const mailToken = env.GROCERY_REGISTRATION_MAIL_TOKEN;
+  const mailToken = env.GROCERY_REGISTRATION_MAIL_TOKEN_FILE === undefined ? env.GROCERY_REGISTRATION_MAIL_TOKEN :
+    privateMailSecret(env.GROCERY_REGISTRATION_MAIL_TOKEN_FILE, 'GROCERY_REGISTRATION_MAIL_TOKEN_FILE');
+  const ca = env.GROCERY_REGISTRATION_MAIL_CA_FILE === undefined ? null :
+    privateMailSecret(env.GROCERY_REGISTRATION_MAIL_CA_FILE, 'GROCERY_REGISTRATION_MAIL_CA_FILE');
   const hashKey = Buffer.from(env.GROCERY_REGISTRATION_HASH_KEY ?? '', 'base64');
   const from = env.GROCERY_REGISTRATION_MAIL_FROM;
   const socketPath = env.GROCERY_REGISTRATION_SOCKET ?? registrationSocket;
@@ -48,13 +76,18 @@ export function registrationServices(env, origin, fetcher = fetch) {
     hashKey,
     async sendEmail(email, code) {
       const link = new URL('/account/register/confirm', origin).href;
-      const response = await fetcher(mailUrl, {
+      const request = {
         method: 'POST', redirect: 'error', signal: AbortSignal.timeout(8000),
         headers: { 'content-type': 'application/json', authorization: `Bearer ${mailToken}` },
         body: JSON.stringify({ from, to: email, subject: 'Confirm your Grocery registration',
           text: `Open ${link} and enter this one-time code within 15 minutes:\n\n${code}\n\nIf you did not request registration, you can ignore this message.`,
         }),
-      });
+      };
+      if (ca) {
+        if (!(await sendToPrivateCa(mailUrl, request, ca))) throw failed();
+        return;
+      }
+      const response = await fetcher(mailUrl, request);
       await response.body?.cancel();
       if (!response.ok) throw failed();
     },

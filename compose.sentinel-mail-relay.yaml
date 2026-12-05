@@ -1,0 +1,31 @@
+services:
+  mail-relay:
+    image: ${MAIL_RELAY_IMAGE:?Pin the published mail relay image by digest}
+    network_mode: host
+    restart: unless-stopped
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      MAIL_RELAY_DOMAIN: ${MAIL_RELAY_DOMAIN:?Set the SES sender identity domain}
+      MAIL_RELAY_SES_REGION: ${MAIL_RELAY_SES_REGION:-us-east-1}
+      MAIL_RELAY_PORT: ${MAIL_RELAY_PORT:-19465}
+      MAIL_RELAY_CLIENTS_FILE: /run/secrets/mail_relay_clients
+      MAIL_RELAY_SES_CREDENTIALS_FILE: /run/secrets/mail_relay_ses
+      MAIL_RELAY_TLS_CERT_FILE: /run/secrets/mail_relay_cert
+      MAIL_RELAY_TLS_KEY_FILE: /run/secrets/mail_relay_key
+    secrets: [mail_relay_clients, mail_relay_ses, mail_relay_cert, mail_relay_key]
+    logging:
+      driver: json-file
+      options: {max-size: "2m", max-file: "3"}
+
+secrets:
+  mail_relay_clients:
+    file: ${MAIL_RELAY_CLIENTS_FILE:?Set the private client mapping file}
+  mail_relay_ses:
+    file: ${MAIL_RELAY_SES_CREDENTIALS_FILE:?Set the private SES credential file}
+  mail_relay_cert:
+    file: ${MAIL_RELAY_TLS_CERT_FILE:?Set the TLS certificate chain file}
+  mail_relay_key:
+    file: ${MAIL_RELAY_TLS_KEY_FILE:?Set the private TLS key file}

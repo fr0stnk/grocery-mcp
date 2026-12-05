@@ -353,7 +353,9 @@ Run the isolated acceptance from `server/`. It requires Node.js and OpenSSL and 
 node --test test/public-registration.test.js
 ```
 
-[Mail and Pocket ID setup](../deploy/README.md#public-registration)
+Grocery can read its relay Bearer token from `GROCERY_REGISTRATION_MAIL_TOKEN_FILE`. The existing `GROCERY_REGISTRATION_MAIL_TOKEN` setting applies when the file is absent from configuration. For certificates issued by a dedicated CA, `GROCERY_REGISTRATION_MAIL_CA_FILE` sets trust for the relay connection only. The optional Compose overlay mounts both files into the account service.
+
+[Mail and Pocket ID setup](../deploy/README.md#public-registration) · [Private SES relay](../mail-relay/README.md)
 
 ## Errors
 

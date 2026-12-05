@@ -24,6 +24,8 @@ The personal account pilot has a separate local HTTPS stand and acceptance comma
 
 Run `node --test test/public-registration.test.js` from `server/` for public account enrollment. The local HTTPS fixture captures test mail and exercises email confirmation, passkey claims, repeat attempts, the private provisioner socket and scoped MCP access on disposable databases. [Public registration setup](../deploy/README.md#public-registration)
 
+Use `npm --prefix mail-relay run coverage` from the repository root to verify the private SES relay with synthetic sends. The fixture uses loopback HTTPS and mocks the SES transport. `node --test server/test/registration-mail.test.js` covers the mounted client token and CA. [Relay setup](../deploy/README.md#private-ses-mail-relay)
+
 The store account routing stand uses the same test issuer and starts both private peers. Run `npm run test:store-routing` from `server/` to verify selection, account-specific prices, keyed replays, guard migration and restoration of the two fixture carts. [Run the routing stand](../server/README.md#store-account-routing-stand)
 
 Run `npm run test:shufersal-login` from `server/` for the personal Shufersal pilot. It uses a test HTTPS origin at the Pi edge, a test OIDC issuer, private mTLS and isolated SQLite files. Its diagnostic reports synthetic cart snapshots and counters, login outcomes and secret-marker counts. [Run the stand](../server/README.md#personal-shufersal-stand)

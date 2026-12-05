@@ -170,9 +170,37 @@ ssh -NT -o ExitOnForwardFailure=yes -L 127.0.0.1:19094:127.0.0.1:1411 pocket-id-
 
 The new Pocket ID exchanges codes in the JSON body at `POST /api/one-time-access-token`. Newly generated links keep the code in the browser fragment, and actor state uses a keyed identifier. Old exchange paths and `/lc/<code>` links give 410. Codes issued by the previous actor format must be allowed to expire or reissued after switching. Keep the proxy rejection in place during rollback. Stop enrollment before changing issuer images, tell operators to reissue outstanding codes and pair browser assets with the matching issuer API. Ordinary passkey login and the CIMD configuration continue to use their existing routes.
 
-**Mail.** Supply a private HTTPS relay through `GROCERY_REGISTRATION_MAIL_URL`. The app sends JSON fields `from`, `to`, `subject` and `text` with `GROCERY_REGISTRATION_MAIL_TOKEN`. Use a fixed verified `GROCERY_REGISTRATION_MAIL_FROM`. Suppress body and credential logging at the relay. Generate `GROCERY_REGISTRATION_HASH_KEY` with `openssl rand -base64 32` and supply the same value to the cabinet and provisioner. Preserve that key with the service secrets.
+**Mail.** Supply a private HTTPS relay through `GROCERY_REGISTRATION_MAIL_URL`. The app sends JSON fields `from`, `to`, `subject` and `text` with `GROCERY_REGISTRATION_MAIL_TOKEN`. Use a fixed verified `GROCERY_REGISTRATION_MAIL_FROM`. Suppress body and credential logging at the relay. Use the [standalone SES relay](#private-ses-mail-relay) for a shared Sentinel endpoint with a mounted Grocery token and a dedicated trust file. Generate `GROCERY_REGISTRATION_HASH_KEY` with `openssl rand -base64 32` and supply the same value to the cabinet and provisioner. Preserve that key with the service secrets.
 
 Before enabling the flag, reproduce the enrollment with synthetic mail and both pinned images, verify ordinary sign-in and CIMD, and inspect the safe outcomes for success, rejection, rate limiting and unavailable issuer. The issuer, cabinet, public proxy and broker logs must be clear of the test code and key. To stop registrations, disable the flag first. Migration 6 protects enrollment writes on Pi. Retain a pre-migration snapshot for rollback to an older schema and retain the broker journal for rollback to a later build. [Isolated acceptance](../server/README.md#public-registration)
+
+### Private SES mail relay
+
+Use `compose.sentinel-mail-relay.yaml` as a separate project on Sentinel. Pin the GHCR image by digest. Set the sender identity domain and `MAIL_RELAY_SES_REGION=us-east-1` to match the verified SES identity. The service uses host networking and binds exclusively to IPv4 loopback on port `19465`. It connects to the regional SES API over TLS on port `443`. [Example environment](sentinel-mail-relay.env.example) · [Relay contract and secret schemas](../mail-relay/README.md)
+
+Prepare the SES identity and dedicated, send-only IAM credential using the personal AWS profile `personal`. Verify the account ID and Region when issuing the credential. The profile, its disk files and unrelated AWS environment variables stay out of the relay. Its Compose secret containing `accessKeyId`, `secretAccessKey` and optional `sessionToken` is mounted only in the relay container. Scope `ses:SendEmail` to the verified domain identity ARN and one `ses:FromAddress` value for each approved sender. Confirm production access before delivering to unverified recipients. [SES production access](https://docs.aws.amazon.com/ses/latest/dg/request-production-access.html) · [SES sending conditions](https://docs.aws.amazon.com/service-authorization/latest/reference/list_ses.html)
+
+Create one random Bearer token per consumer, for example with `openssl rand -hex 32`. Put the token and sender in the relay's private client file. Give each caller only its own token. Use host files readable by container UID 1000 and avoid writing secrets to the environment or Docker command line. Provide the relay with a trusted certificate or one issued by a dedicated CA. For `https://127.0.0.1:19465/send`, the certificate needs an IP SAN of `127.0.0.1`. Install only the CA or trusted certificate at the caller. Grocery validates the chain and hostname for this connection separately from browser OIDC.
+
+Validate and start the relay when the deployment is authorized.
+
+```bash
+docker compose -p grocery-mail-relay --env-file /path/to/mail-relay.env -f compose.sentinel-mail-relay.yaml config -q
+```
+
+```bash
+docker compose -p grocery-mail-relay --env-file /path/to/mail-relay.env -f compose.sentinel-mail-relay.yaml up -d
+```
+
+For Grocery, add `compose.sentinel-registration-mail.yaml` to its personal account project. Set `GROCERY_REGISTRATION_MAIL_URL=https://127.0.0.1:19465/send`, `GROCERY_REGISTRATION_MAIL_FROM` to the Grocery client entry, and `GROCERY_REGISTRATION_MAIL_TOKEN_FILE` and `GROCERY_REGISTRATION_MAIL_CA_FILE` to private host paths. The overlay mounts only the Grocery token and relay trust file. The prior inline token remains supported for deployments without this overlay.
+
+For another service on Sentinel, configure its own token and approved sender while leaving the listener on loopback. For a service on a separate host, tunnel its loopback port to the relay via restricted SSH access and the pinned Sentinel SSH host key. Restrict the dedicated key to the target port. The client still uses HTTPS and checks the relay certificate.
+
+```bash
+ssh -NT -o ExitOnForwardFailure=yes -L 127.0.0.1:19465:127.0.0.1:19465 sentinel-mail-peer
+```
+
+Each request log has a fixed status and monotonic elapsed time. The Compose driver keeps three files capped at 2 MiB each. SES acceptance is distinct from delivery. During a failure, inspect the outcome code and the independent SES delivery status before retrying a request with an unknown outcome.
 
 ### Store account routing
 
