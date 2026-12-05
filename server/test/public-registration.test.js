@@ -31,7 +31,7 @@ function browser(stand) {
     headers: { origin, 'content-type': 'application/x-www-form-urlencoded', ...headers },
   });
   async function begin(who, variant, enrollment) {
-    const started = enrollment ? await post(root + '/continue', {}, enrollment) : await request('/account/login');
+    const started = enrollment ? await request(root + '/continue', enrollment) : await request('/account/login');
     assert.equal(started.status, 303);
     const authorization = new URL(started.headers.get('location'));
     assert.equal(authorization.origin, stand.issuer);
@@ -76,6 +76,7 @@ test('public enrollment uses verified mail and passkey, then exposes only explic
   assert.equal((await request(root + '/confirm?code=inert')).status, 200);
   assert.equal(attempts().length, 0);
   assert.equal((await request(root + '/continue')).headers.get('location'), root);
+  assert.equal((await post(root + '/continue', {})).status, 405);
   assert.equal((await post(root, { email: address }, null, { origin: 'https://other.example.test' })).status, 403);
   assert.equal((await post(root, { email: address }, null, { 'content-type': 'application/json' })).status, 415);
   assert.equal((await post(root, { email: address, role: 'owner' })).status, 400);
@@ -113,6 +114,8 @@ test('public enrollment uses verified mail and passkey, then exposes only explic
   const page = await confirmed.text();
   assert.match(page, /TestCode0001/);
   assert.match(page, /\/login\/alternative\/code"/);
+  assert.match(page, /href="\/account\/register\/continue"/);
+  assert.match(page, /\/logout"/);
   assert.match(getCookie(confirmed, enrollmentCookie), /HttpOnly; Secure; SameSite=Lax; Max-Age=1800$/);
   assert.equal(confirmed.headers.get('cache-control'), 'no-store');
   assert.doesNotMatch(page, new RegExp(address + '|' + code));
@@ -128,7 +131,9 @@ test('public enrollment uses verified mail and passkey, then exposes only explic
     [subject, 'owner-email', 403], [subject, 'otp', 403], [subject, 'unverified', 403],
     [subject, 'nonce', 400], ['owner', '', 403],
   ]) {
-    assert.equal((await (await begin(who, variant, enrolled)).complete()).status, status, variant || who);
+    const response = await (await begin(who, variant, enrolled)).complete();
+    assert.equal(response.status, status, variant || who);
+    if (variant === 'otp') assert.match(await response.text(), /Continue with passkey/);
     assert.equal(registered().length, 0);
   }
   const wrongBrowser = await begin(subject, '', enrolled);

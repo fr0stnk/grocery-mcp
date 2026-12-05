@@ -116,36 +116,37 @@ function personalAccountHandler({ origin, db, vault, oidc, identities, shufersal
       if (url.pathname === REGISTRATION_PATH || url.pathname.startsWith(REGISTRATION_PATH + '/')) {
         const path = url.pathname.slice(REGISTRATION_PATH.length);
         if (!registration || !['', '/confirm', '/continue'].includes(path)) return send(404, 'Not found.');
+        if (path === '/continue') {
+          if (req.method !== 'GET') return send(405, 'Open the enrollment link to continue.');
+          if (!registration.ready(registrationBrowser)) return redirect(REGISTRATION_PATH);
+          logins.delete(loginId);
+          const login = await oidc.start({ passkey: true });
+          const id = logins.add({ ...login, registrationBrowser, returnPath: '/account' });
+          if (!id) return send(429, 'Sign-in is busy. Try again shortly.');
+          return redirect(login.url.href, setCookie(LOGIN_COOKIE, id, LOGIN_AGE));
+        }
         if (req.method === 'GET') {
-          if (path === '/continue' && !registration.ready(registrationBrowser)) return redirect(REGISTRATION_PATH);
-          return page(200, renderRegistration(path === '/confirm' ? 'confirm' : path === '/continue' ? 'continue' : 'request'));
+          const step = path === '/confirm' ? 'confirm' : registration.ready(registrationBrowser) ? 'resume' : 'request';
+          return page(200, renderRegistration(step, { issuer: oidc.issuer }));
         }
         if (req.method !== 'POST') return send(405, 'Use a form to continue.');
         if (req.headers.origin !== origin.origin) return send(403, 'Cross-site form refused.');
         if (req.headers['content-type']?.split(';', 1)[0] !== 'application/x-www-form-urlencoded') return send(415, 'Use a form to continue.');
         const fields = await readForm(req, { limit: 2048, rejectDuplicates: true });
-        const field = path === '/confirm' ? 'code' : path === '' ? 'email' : null;
+        const field = path === '/confirm' ? 'code' : 'email';
         if (Object.keys(fields).some(key => key !== field)) return send(400, 'Unexpected form field.');
         if (path === '') {
           registration.request(fields.email);
           return page(202, renderRegistration('sent'));
         }
-        if (path === '/confirm') {
-          const { browser, enrollmentCode } = await registration.confirm(fields.code).catch(error => {
-            if (error.code !== 'FORBIDDEN') throw error;
-            return { browser: null };
-          });
-          if (!browser) return send(403, 'Registration could not be completed. Start again after the enrollment window expires.');
-          return send(200, renderRegistration('enroll', { enrollmentCode, issuer: oidc.issuer }), {
-            'content-type': 'text/html; charset=utf-8', 'set-cookie': setCookie(REGISTRATION_COOKIE, browser, REGISTRATION_AGE),
-          });
-        }
-        if (!registration.ready(registrationBrowser)) return send(403, 'This enrollment has expired. Start again.');
-        logins.delete(loginId);
-        const login = await oidc.start({ passkey: true });
-        const id = logins.add({ ...login, registrationBrowser, returnPath: '/account' });
-        if (!id) return send(429, 'Sign-in is busy. Try again shortly.');
-        return redirect(login.url.href, setCookie(LOGIN_COOKIE, id, LOGIN_AGE));
+        const { browser, enrollmentCode } = await registration.confirm(fields.code).catch(error => {
+          if (error.code !== 'FORBIDDEN') throw error;
+          return { browser: null };
+        });
+        if (!browser) return send(403, 'Registration could not be completed. Start again after the enrollment window expires.');
+        return send(200, renderRegistration('enroll', { enrollmentCode, issuer: oidc.issuer }), {
+          'content-type': 'text/html; charset=utf-8', 'set-cookie': setCookie(REGISTRATION_COOKIE, browser, REGISTRATION_AGE),
+        });
       }
       if (req.method === 'GET' && url.pathname === '/account/login') {
         const targets = url.searchParams.getAll('store_account_id');
@@ -181,7 +182,12 @@ function personalAccountHandler({ origin, db, vault, oidc, identities, shufersal
         try {
           user = login.registrationBrowser ? registration.finish(registrationBrowser, verified) : identities.signIn(verified.subject, verified.email);
         } catch (error) {
-          if (error.code === 'FORBIDDEN') return send(403, error.message, headers);
+          if (error.code === 'FORBIDDEN') {
+            if (login.registrationBrowser && registration.ready(registrationBrowser)) {
+              return send(403, renderRegistration('retry', { issuer: oidc.issuer }), { ...headers, 'content-type': 'text/html; charset=utf-8' });
+            }
+            return send(403, error.message, headers);
+          }
           throw error;
         }
         shufersal?.revokeBrowser(session);
