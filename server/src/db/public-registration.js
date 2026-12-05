@@ -22,8 +22,8 @@ export function createPublicRegistration(db, { issuer, vault, identities, now, s
   const digest = (kind, value) => registrationDigest(services.hashKey, kind, value);
   const addressContext = key => 'public_registrations:' + key;
   const byEmail = db.prepare('SELECT * FROM public_registrations WHERE email_hash = ?');
-  const byCode = db.prepare("SELECT * FROM public_registrations WHERE code_hash = ? AND phase = 'pending' AND expires_at > ?");
-  const byBrowser = db.prepare("SELECT * FROM public_registrations WHERE browser_hash = ? AND phase = 'ready' AND expires_at > ?");
+  const byCode = db.prepare("SELECT * FROM public_registrations WHERE code_hash = ? AND phase = 'pending' AND cleanup_started_at IS NULL AND expires_at > ?");
+  const byBrowser = db.prepare("SELECT * FROM public_registrations WHERE browser_hash = ? AND phase = 'ready' AND cleanup_started_at IS NULL AND expires_at > ?");
   const ready = browser => validRegistrationToken(browser) && byBrowser.get(digest('browser', browser), now());
   const bySubject = db.prepare('SELECT 1 FROM identities WHERE issuer = ? AND subject = ?');
 
@@ -51,7 +51,7 @@ export function createPublicRegistration(db, { issuer, vault, identities, now, s
       db.prepare('DELETE FROM public_registrations WHERE expires_at <= ? AND attempted = 0').run(at);
       db.prepare('UPDATE public_registrations SET email_enc = NULL, code_hash = NULL, browser_hash = NULL WHERE expires_at <= ? AND attempted = 1').run(at);
       const row = byEmail.get(key);
-      if ((row && row.expires_at > at) || db.prepare('SELECT count(*) AS n FROM registration_mail_attempts').get().n >= HOURLY_LIMIT) return false;
+      if ((row && (row.cleanup_started_at !== null || row.expires_at > at)) || db.prepare('SELECT count(*) AS n FROM registration_mail_attempts').get().n >= HOURLY_LIMIT) return false;
       db.prepare(`INSERT INTO public_registrations
         (email_hash, email_enc, code_hash, provider_subject, requested_at, expires_at, phase)
         VALUES (?, ?, ?, ?, ?, ?, 'pending') ON CONFLICT(email_hash) DO UPDATE SET
@@ -81,7 +81,7 @@ export function createPublicRegistration(db, { issuer, vault, identities, now, s
     try { enrollmentCode = await services.provision(browser, email); }
     catch { throw unavailable(); }
     const promoted = db.prepare(`UPDATE public_registrations SET phase='ready'
-      WHERE browser_hash=? AND phase='provisioning' AND expires_at>?`).run(hash, now());
+      WHERE browser_hash=? AND phase='provisioning' AND cleanup_started_at IS NULL AND expires_at>?`).run(hash, now());
     if (promoted.changes !== 1) throw unavailable();
     return { browser, enrollmentCode };
   }

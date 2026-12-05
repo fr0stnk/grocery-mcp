@@ -257,4 +257,15 @@ export const MIGRATIONS = [
       ${REGISTRATION_PROTECTION_GUARDS.map(({ sql }) => sql + ';').join('\n')}
     `,
   },
+  {
+    version: 8,
+    name: 'reconcile expired public enrollment attempts',
+    sql: `
+      ALTER TABLE public_registrations ADD COLUMN cleanup_started_at INTEGER;
+      ALTER TABLE public_registrations ADD COLUMN cleanup_checked_at INTEGER;
+      CREATE INDEX identities_subject ON identities (subject);
+
+      CREATE INDEX public_registration_cleanup_queue ON public_registrations (cleanup_checked_at, expires_at) WHERE attempted=1;
+    `,
+  },
 ];

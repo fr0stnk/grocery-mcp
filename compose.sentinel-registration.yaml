@@ -18,6 +18,7 @@ services:
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     environment:
+      GROCERY_CUTOVER_ISSUER: ${GROCERY_CUTOVER_ISSUER:-}
       GROCERY_REGISTRATION_POCKET_ID_ADMIN: ${GROCERY_REGISTRATION_POCKET_ID_ADMIN:?Set the private loopback admin upstream}
       GROCERY_REGISTRATION_POCKET_ID_GROUP: ${GROCERY_REGISTRATION_POCKET_ID_GROUP:?Set the fixed enrollment group}
       GROCERY_REGISTRATION_POCKET_ID_KEY_FILE: /run/secrets/pocket_id_registration_key
@@ -27,6 +28,20 @@ services:
       - registration-ipc:/data/grocery-registration-ipc
       - registration-store:/data/grocery-registration-store
     secrets: [pocket_id_registration_key]
+
+  registration-maintenance:
+    image: ${GROCERY_PINNED_IMAGE:?Use a GHCR digest or SHA tag}
+    command: ["node", "src/web/registration-maintenance.js"]
+    profiles: [registration]
+    network_mode: none
+    restart: unless-stopped
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    volumes:
+      - sqlite:/data/grocery
+      - registration-ipc:/data/grocery-registration-ipc:ro
 
 volumes:
   registration-ipc:
