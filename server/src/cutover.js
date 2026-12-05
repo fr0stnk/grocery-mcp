@@ -8,7 +8,7 @@ import { BASKET_TOOL } from './basket.js';
 import { MAX_QUERY } from './catalog-rpc.js';
 import { STORE_DEFS } from './config.js';
 import { cartErrorResult } from './db/cart-syncs.js';
-import { ROLES } from './db/identities.js';
+import { REGISTERED_ROLE, ROLES } from './db/identities.js';
 import { LOCAL_OWNER_SUB, recordAudit, storeAccountsFor } from './db/people.js';
 import { DbPreferenceStore } from './db/preferences.js';
 import { PRICE_HISTORY_TOOL } from './history.js';
@@ -28,8 +28,9 @@ const isReadOnly = principal => principal.role === 'viewer' || principal.readOnl
 
 function actor(db, principal) {
   if (!plain(principal) || typeof principal.userId !== 'string' || !ROLES.includes(principal.role)) throw denied();
-  const user = db.prepare('SELECT idp_sub, disabled_at, email FROM users WHERE id = ?').get(principal.userId);
-  if (!user || user.disabled_at || (user.idp_sub === LOCAL_OWNER_SUB) !== (principal.role === 'owner')) throw denied();
+  const user = db.prepare('SELECT idp_sub, disabled_at, email, public_registration FROM users WHERE id = ?').get(principal.userId);
+  if (!user || user.disabled_at || (user.idp_sub === LOCAL_OWNER_SUB) !== (principal.role === 'owner') ||
+      Boolean(user.public_registration) !== (principal.role === REGISTERED_ROLE)) throw denied();
   return user;
 }
 
@@ -136,6 +137,7 @@ export function createSentinelPeerDispatcher({ db, history, requestPi, accountRo
     if (request.op !== 'call' && request.op !== 'list') throw invalid();
     const params = request.op === 'call' ? requestParams(request) : null;
     if (routed) return routed(principal, params);
+    if (principal.role === REGISTERED_ROLE) throw denied();
     const localScope = scopeFor(db, principal);
     const send = accountPort(requestPi, principal, localScope);
     const here = params && localNames.has(params.name);

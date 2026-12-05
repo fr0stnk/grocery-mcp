@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { StoreError } from '../normalize.js';
 import { transaction } from './database.js';
-import { linkIdentity, normalizeIdentityEmail, touchIdentity } from './identities.js';
+import { linkIdentity, normalizeIdentityEmail, reservedRegistrationSubject, touchIdentity } from './identities.js';
 import { findLocalOwner } from './people.js';
 
 const refused = () => new StoreError('This account is unavailable.', 'FORBIDDEN');
@@ -16,20 +16,20 @@ export function parseAccountInvites(input = '') {
   return invites;
 }
 
-export function createBrowserIdentities(db, { issuer, ownerEmail, members, invites, now = Date.now }) {
+export function createBrowserIdentities(db, { issuer, ownerEmail, members, invites, allowPublicRegistration = false, now = Date.now }) {
   const owner = findLocalOwner(db);
   if (!owner || owner.disabled_at) throw new Error('The personal account requires an imported active owner');
   const reservedOwner = normalizeIdentityEmail(ownerEmail) ?? normalizeIdentityEmail(owner.email);
-  const bySubject = db.prepare(`SELECT u.id, u.email, u.disabled_at, i.email AS verifiedEmail FROM identities i
+  const bySubject = db.prepare(`SELECT u.id, u.email, u.disabled_at, u.public_registration, i.email AS verifiedEmail FROM identities i
     JOIN users u ON u.id = i.user_id WHERE i.issuer = ? AND i.subject = ?`);
-  const byEmail = db.prepare(`SELECT DISTINCT u.id, u.email, u.disabled_at, i.email AS verifiedEmail FROM identities i
+  const byEmail = db.prepare(`SELECT DISTINCT u.id, u.email, u.disabled_at, u.public_registration, i.email AS verifiedEmail FROM identities i
     JOIN users u ON u.id = i.user_id WHERE i.issuer = ? AND lower(i.email) = ?`);
   // The binding email is immutable here, so changing legacy contact details cannot free a used invitation.
   const claimed = db.prepare(`SELECT 1 FROM identities WHERE lower(email) = ?
     UNION ALL SELECT 1 FROM users WHERE lower(email) = ? LIMIT 1`);
 
-  const active = person => person && !person.disabled_at && (person.id === owner.id || members.has(normalizeIdentityEmail(person.email)) ||
-    invites.has(normalizeIdentityEmail(person.verifiedEmail)));
+  const active = person => person && !person.disabled_at && (person.public_registration ? allowPublicRegistration :
+    person.id === owner.id || members.has(normalizeIdentityEmail(person.email)) || invites.has(normalizeIdentityEmail(person.verifiedEmail)));
 
   function allowed(person) {
     if (!active(person)) throw refused();
@@ -44,7 +44,7 @@ export function createBrowserIdentities(db, { issuer, ownerEmail, members, invit
       if (existing) userId = allowed(existing).id;
       else {
         const email = normalizeIdentityEmail(verifiedEmail);
-        if (!invites.has(email) || email === reservedOwner || members.has(email) || claimed.get(email, email)) throw refused();
+        if (reservedRegistrationSubject(db, subject) || !invites.has(email) || email === reservedOwner || members.has(email) || claimed.get(email, email)) throw refused();
         userId = randomUUID();
         db.prepare('INSERT INTO users (id, idp_sub, email, created_at) VALUES (?, ?, ?, ?)')
           .run(userId, `oidc:${issuer}#${subject}`, email, at);
@@ -57,6 +57,9 @@ export function createBrowserIdentities(db, { issuer, ownerEmail, members, invit
 
   return {
     knows: subject => Boolean(bySubject.get(issuer, subject)),
+    canRegister(email) {
+      return validEmail(email) && email !== reservedOwner && !members.has(email) && !invites.has(email) && !claimed.get(email, email);
+    },
     signIn,
     recipient(email) {
       const address = normalizeIdentityEmail(email);

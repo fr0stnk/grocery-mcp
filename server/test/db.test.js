@@ -2,9 +2,12 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { bootstrap } from '../src/db/bootstrap.js';
+import { centralWriteStatus, setCentralWriteLock } from '../src/db/central-write-guard.js';
 import { migrate, openDatabase } from '../src/db/database.js';
+import { MIGRATIONS } from '../src/db/migrations.js';
 import { ensureEnvironmentStoreAccount, ensureLocalOwner, pruneAudit, recordAudit, storeAccountFor, storeAccountsFor } from '../src/db/people.js';
 import { DbPreferenceStore } from '../src/db/preferences.js';
 import { createVault, masterKeys, newMasterKey } from '../src/db/vault.js';
@@ -15,17 +18,43 @@ const tempDir = () => fs.mkdtempSync(path.join(os.tmpdir(), 'grocery-db-'));
 test('the database migrates once, also when opened again, and is private to its owner', async () => {
   const file = path.join(tempDir(), 'nested', 'grocery.db');
   const db = await openDatabase(file);
-  assert.deepEqual(db.prepare('SELECT version FROM schema_migrations').all().map((r) => r.version), [1, 2, 3, 4, 5]);
+  assert.deepEqual(db.prepare('SELECT version FROM schema_migrations').all().map((r) => r.version), [1, 2, 3, 4, 5, 6]);
   assert.deepEqual(migrate(db), [], 'nothing left to apply');
   const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all().map((r) => r.name);
-  for (const t of ['users', 'identities', 'store_accounts', 'store_access', 'store_account_selections', 'addresses', 'preferences', 'carts', 'cart_syncs', 'audit_log', 'prices']) assert.ok(tables.includes(t), t);
+  for (const t of ['users', 'identities', 'store_accounts', 'store_access', 'store_account_selections', 'addresses', 'preferences', 'carts', 'cart_syncs', 'audit_log', 'prices',
+    'public_registrations', 'registration_mail_attempts']) assert.ok(tables.includes(t), t);
   assert.equal(fs.statSync(file).mode & 0o777, 0o600);
   db.close();
   const again = await openDatabase(file);
-  assert.equal(again.prepare('SELECT COUNT(*) AS n FROM schema_migrations').get().n, 5);
+  assert.equal(again.prepare('SELECT COUNT(*) AS n FROM schema_migrations').get().n, 6);
   assert.throws(() => migrate(again, [{ version: 99, name: 'broken', sql: 'CREATE TABLE nope (' }]), /migration 99 \(broken\) failed/);
-  assert.equal(again.prepare('SELECT COUNT(*) AS n FROM schema_migrations').get().n, 5, 'a failed migration is rolled back');
+  assert.equal(again.prepare('SELECT COUNT(*) AS n FROM schema_migrations').get().n, 6, 'a failed migration is rolled back');
   again.close();
+});
+
+test('migration 6 preserves a guarded v5 Pi database and protects enrollment writes', async () => {
+  const dir = tempDir();
+  const file = path.join(dir, 'grocery.db');
+  const previous = new DatabaseSync(file);
+  migrate(previous, MIGRATIONS.slice(0, 5));
+  const owner = ensureLocalOwner(previous);
+  const account = ensureEnvironmentStoreAccount(previous, 'rami-levy', owner.id);
+  setCentralWriteLock(previous, true);
+  previous.close();
+  const db = await openDatabase(file);
+  try {
+    assert.deepEqual(centralWriteStatus(db), { locked: true });
+    assert.equal(db.prepare('SELECT public_registration FROM users WHERE id=?').get(owner.id).public_registration, 0);
+    assert.equal(storeAccountsFor(db, owner.id)[0].id, account.id);
+    assert.throws(() => db.exec('INSERT INTO registration_mail_attempts VALUES (0)'), /GROCERY_CENTRAL_WRITES_LOCKED/);
+    assert.throws(() => db.exec(`INSERT INTO public_registrations (email_hash, provider_subject, requested_at, expires_at, phase)
+      VALUES ('fixture', 'fixture', 0, 0, 'pending')`), /GROCERY_CENTRAL_WRITES_LOCKED/);
+    db.prepare("UPDATE store_accounts SET status='expired' WHERE id=?").run(account.id);
+    assert.equal(db.prepare('SELECT status FROM store_accounts WHERE id=?').get(account.id).status, 'expired');
+  } finally {
+    db.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('the vault seals with a per-value key, binds the context and survives a key rotation', () => {

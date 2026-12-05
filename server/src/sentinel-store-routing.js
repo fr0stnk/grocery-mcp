@@ -3,6 +3,7 @@ import { createGroceryToolHandlers, serverInfo } from './app.js';
 import { BASKET_TOOL } from './basket.js';
 import { RAMI_CART_WRITES } from './cart-args.js';
 import { STORE_DEFS } from './config.js';
+import { REGISTERED_ROLE } from './db/identities.js';
 import { recordAudit, storeAccountsFor } from './db/people.js';
 import { DbPreferenceStore } from './db/preferences.js';
 import { createStoreSelections } from './db/store-access.js';
@@ -16,6 +17,7 @@ import { bindingOf, checkBinding, checkExpectedAccount, isRecord, requireRouting
   STORE_ROUTING_VERSION, validAccountId, validStoreId } from './store-routing-contract.js';
 
 const readOnly = p => p.role === 'viewer' || p.readOnly === true;
+const usesLegacy = p => p.role !== REGISTERED_ROLE;
 const result = value => ({ content: [{ type: 'text', text: JSON.stringify(value, null, 2) }] });
 const LIST = 'list_store_accounts';
 const SELECT = 'select_store_account';
@@ -70,7 +72,7 @@ export function createSentinelStoreRouter({ db, history, requestPi, accountOrigi
     const projected = grants.find(a => a.id === expected && a.store === store);
     if (expected !== undefined && !projected) throw routeError(validAccountId(expected) ? 'FORBIDDEN' : 'INVALID_ARGUMENT', expected);
     const selected = selections.list(principal.userId).find(a => a.store === store);
-    const previous = legacy.find(a => a.store === store);
+    const previous = usesLegacy(principal) ? legacy.find(a => a.store === store) : undefined;
     const account = grants.find(a => a.id === (selected ?? previous)?.id && a.store === store);
     if (!account) {
       if (selected) throw routeError('FORBIDDEN', selected.id);
@@ -157,7 +159,7 @@ export function createSentinelStoreRouter({ db, history, requestPi, accountOrigi
       checked = [store];
     }
     const explicit = selections.list(principal.userId);
-    const needsLegacy = checked.some(store => !explicit.some(row => row.store === store) && grants.some(row => row.store === store));
+    const needsLegacy = usesLegacy(principal) && checked.some(store => !explicit.some(row => row.store === store) && grants.some(row => row.store === store));
     let legacy = [];
     let registryUnavailable = false;
     if (needsLegacy) {
@@ -208,7 +210,7 @@ export function createSentinelStoreRouter({ db, history, requestPi, accountOrigi
     if (readOnly(principal)) throw routeError('FORBIDDEN', id);
     selections.choose(principal.userId, id, store);
     const account = current(principal, store);
-    await legacyBindings(id);
+    if (usesLegacy(principal)) await legacyBindings(id);
     const ready = await send('bind_account', { binding: verifyCurrent(principal, account, []) }, id);
     requireRoutingVersion(ready?.routingVersion, id);
     if (checkBinding(ready.binding).revision !== account.revision) throw routeError('ACCOUNT_BINDING_MISMATCH', id);
@@ -249,7 +251,7 @@ export function createSentinelStoreRouter({ db, history, requestPi, accountOrigi
     };
     const saved = current(principal, store, [], expected);
     if (saved) check(saved);
-    const legacy = await legacyBindings(saved?.id ?? expected);
+    const legacy = usesLegacy(principal) ? await legacyBindings(saved?.id ?? expected) : [];
     const account = saved ? verifyCurrent(principal, saved, legacy, write) : current(principal, store, legacy, expected);
     if (!account) throw routeError('ACCOUNT_NOT_SELECTED', expected);
     check(account);
@@ -305,8 +307,8 @@ export function createSentinelStoreRouter({ db, history, requestPi, accountOrigi
     const checked = wanted.length ? [...new Set(wanted)] : storeIds;
     if (!checked.every(validStoreId)) throw routeError('INVALID_ARGUMENT');
     if (name === PRICE_HISTORY_TOOL.name && !args.preference) {
-      for (const id of checked) current(principal, id);
-      const allowed = new Set(rights(principal).filter(a => a.status !== 'disconnected').map(a => a.store));
+      const selected = checked.map(id => current(principal, id)).filter(Boolean);
+      const allowed = new Set((usesLegacy(principal) ? rights(principal).filter(a => a.status !== 'disconnected') : selected).map(a => a.store));
       return local(principal, [], [], { allowed }).call(params);
     }
     const catalogRequest = catalogNames.includes(name);
@@ -323,8 +325,8 @@ export function createSentinelStoreRouter({ db, history, requestPi, accountOrigi
       }
     }).filter(Boolean);
     let legacy = [];
-    if (!catalogRequest || !personalShufersal || rights(principal).some(row => checked.includes(row.store) &&
-        !saved.some(a => a.store === row.store) && !failures.has(row.store))) {
+    if (usesLegacy(principal) && (!catalogRequest || !personalShufersal || rights(principal).some(row => checked.includes(row.store) &&
+        !saved.some(a => a.store === row.store) && !failures.has(row.store)))) {
       try { legacy = await legacyBindings(saved.length === 1 ? saved[0].id : undefined); } catch (error) {
         if (name && name !== INFO && name !== PRICE_HISTORY_TOOL.name) throw error;
       }

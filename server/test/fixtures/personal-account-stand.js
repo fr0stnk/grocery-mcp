@@ -55,21 +55,33 @@ function fixtureFetch(cert) {
   });
 }
 
-function fixtureIssuer(tls) {
+const registrationGroup = 'ea7320d3-cf70-4e16-b9fc-ba3fb039ec6e';
+
+async function requestBody(req) {
+  const chunks = [];
+  for await (const chunk of req) chunks.push(chunk);
+  return Buffer.concat(chunks).toString();
+}
+
+function fixtureIssuer(tls, registration) {
   const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
   const jwk = { ...publicKey.export({ format: 'jwk' }), kid: 'fixture', alg: 'RS256', use: 'sig' };
   const codes = new Map();
   const tokens = new Map();
   const calls = { token: 0, userinfo: 0 };
+  const users = new Map();
+  const mail = [];
+  const enrollment = { creates: 0, codes: 0, reads: 0, failCreateResponse: false, failMail: false };
   const base = () => `https://localhost:${server.address().port}`;
   const jwt = (claims, badSignature = false) => {
     const parts = [{ alg: 'RS256', kid: 'fixture' }, claims].map(value => Buffer.from(JSON.stringify(value)).toString('base64url'));
     const input = parts.join('.');
     return `${input}.${sign('sha256', Buffer.from(badSignature ? input + '.' : input), privateKey).toString('base64url')}`;
   };
-  const mcpToken = who => {
-    const [sub, email] = personas[who];
-    return jwt({ iss: base(), sub, email, email_verified: true, aud: 'grocery-mcp-fixture', exp: Math.floor(Date.now() / 1000) + 300 });
+  const mcpToken = (who, claims = {}) => {
+    const user = users.get(who);
+    const [sub, email] = personas[who] ?? [user.id, user.email];
+    return jwt({ iss: base(), sub, email, email_verified: true, aud: 'grocery-mcp-fixture', exp: Math.floor(Date.now() / 1000) + 300, ...claims });
   };
   const server = https.createServer(tls, async (req, res) => {
     const url = new URL(req.url, base());
@@ -81,6 +93,37 @@ function fixtureIssuer(tls) {
       id_token_signing_alg_values_supported: ['RS256'],
     });
     if (url.pathname === '/jwks') return json({ keys: [jwk] });
+    if (registration && url.pathname === '/fixture-mail') {
+      if (req.method !== 'POST' || req.headers.authorization !== 'Bearer fixture-mail-key') return json({}, 401);
+      mail.push(JSON.parse(await requestBody(req)));
+      return json({}, enrollment.failMail ? 503 : 202);
+    }
+    if (registration && (url.pathname === '/api/users' || url.pathname.startsWith('/api/users/'))) {
+      if (req.headers['x-api-key'] !== 'fixture-pocket-key') return json({}, 401);
+      const [, , , id, action] = url.pathname.split('/');
+      const user = users.get(id);
+      if (req.method === 'POST' && !id) {
+        enrollment.creates++;
+        const { id, username, email, emailVerified, isAdmin, disabled, userGroupIds } = JSON.parse(await requestBody(req));
+        if (username !== 'grocery-' + id || emailVerified !== true || isAdmin !== false || disabled !== false ||
+            userGroupIds?.length !== 1 || userGroupIds[0] !== registrationGroup) return json({}, 400);
+        if (users.has(id) || [...users.values()].some(user => user.email === email)) return json({}, 409);
+        const created = { id, username, email, emailVerified, isAdmin, disabled, userGroups: [{ id: registrationGroup }] };
+        users.set(id, created);
+        return enrollment.failCreateResponse ? req.destroy() : json(created, 201);
+      }
+      if (req.method === 'GET' && !action) {
+        enrollment.reads++;
+        return user ? json(user) : json({}, 404);
+      }
+      if (req.method === 'POST' && action === 'one-time-access-token' && user) {
+        const { ttl } = JSON.parse(await requestBody(req));
+        if (ttl !== '20m') return json({}, 400);
+        enrollment.codes++;
+        return json({ token: 'TestCode0001' }, 201);
+      }
+      return json({}, 404);
+    }
     if (url.pathname === '/authorize') {
       const params = url.searchParams;
       if (params.get('client_id') !== 'grocery-fixture' || params.get('redirect_uri') !== server.redirectUri ||
@@ -95,7 +138,7 @@ function fixtureIssuer(tls) {
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
         return res.end(`<h1>Grocery test issuer</h1><ul>${forms.join('')}</ul>`);
       }
-      if (!Object.hasOwn(personas, who)) return json({ error: 'invalid_request' }, 400);
+      if (!Object.hasOwn(personas, who) && !users.has(who)) return json({ error: 'invalid_request' }, 400);
       const code = randomUUID();
       codes.set(code, { params, who });
       const redirect = new URL(server.redirectUri);
@@ -106,20 +149,21 @@ function fixtureIssuer(tls) {
     }
     if (url.pathname === '/token') {
       calls.token++;
-      const chunks = [];
-      for await (const chunk of req) chunks.push(chunk);
-      const body = new URLSearchParams(Buffer.concat(chunks).toString());
+      const body = new URLSearchParams(await requestBody(req));
       const code = body.get('code');
       const fixture = codes.get(code);
       codes.delete(code);
       const challenge = createHash('sha256').update(body.get('code_verifier') ?? '').digest('base64url');
       if (!fixture || body.get('client_id') !== 'grocery-fixture' || body.get('client_secret') !== 'stand-only' || body.get('redirect_uri') !== server.redirectUri ||
           body.get('grant_type') !== 'authorization_code' || challenge !== fixture.params.get('code_challenge')) return json({ error: 'invalid_grant' }, 400);
-      const [sub, email] = personas[fixture.who];
+      const user = users.get(fixture.who);
+      const [sub, usualEmail] = personas[fixture.who] ?? [user.id, user.email];
       const variant = fixture.params.get('fixture_case');
+      const email = variant === 'owner-email' ? personas.owner[1] : usualEmail;
       const iat = Math.floor(Date.now() / 1000);
       const claims = { iss: base(), sub, aud: 'grocery-fixture', nonce: fixture.params.get('nonce'), iat, exp: iat + 300 };
       if (fixture.who !== 'second') Object.assign(claims, { email, email_verified: variant !== 'unverified' });
+      if (user) Object.assign(claims, { amr: [variant === 'otp' ? 'otp' : 'phr'], groups: ['owner'], role: 'owner' });
       if (variant === 'audience') claims.aud = 'another-fixture-client';
       if (variant === 'extra-audience') claims.aud = ['grocery-fixture', 'another-fixture-client'];
       if (variant === 'azp') claims.azp = 'another-fixture-client';
@@ -136,10 +180,10 @@ function fixtureIssuer(tls) {
     }
     return json({ error: 'not_found' }, 404);
   });
-  return { server, calls, base, mcpToken };
+  return { server, calls, base, mcpToken, users, mail, enrollment };
 }
 
-export async function personalAccountStand({ now = Date.now, statusNow, provision } = {}) {
+export async function personalAccountStand({ now = Date.now, statusNow, provision, registration = false } = {}) {
   const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'grocery-personal-account-'));
   const folders = [folder];
   const databases = [];
@@ -167,7 +211,7 @@ export async function personalAccountStand({ now = Date.now, statusNow, provisio
       '-addext', 'subjectAltName=DNS:localhost,IP:127.0.0.1', '-keyout', certKey, '-out', ca], { stdio: 'ignore' });
     const tls = { cert: await fs.readFile(ca), key: await fs.readFile(certKey) };
     const fetcher = fixtureFetch(tls.cert);
-    const provider = fixtureIssuer(tls);
+    const provider = fixtureIssuer(tls, registration);
     servers.push(provider.server);
     await listen(provider.server);
     const issuer = provider.base();
@@ -192,6 +236,12 @@ export async function personalAccountStand({ now = Date.now, statusNow, provisio
       GROCERY_PERSONAL_ACCOUNT_PORT: '0', GROCERY_PERSONAL_ACCOUNT_INVITES: ' One@example.test , two@example.test ',
       GROCERY_OWNER_EMAIL: personas.owner[1], GROCERY_OAUTH_USERS: `${personas.member[1]}:shopper`, GROCERY_MASTER_KEY: newMasterKey(),
     };
+    if (registration) Object.assign(env, {
+      GROCERY_PUBLIC_REGISTRATION: '1', GROCERY_STORE_ACCOUNT_ROUTING: '1',
+      GROCERY_REGISTRATION_MAIL_URL: issuer + '/fixture-mail', GROCERY_REGISTRATION_MAIL_TOKEN: 'fixture-mail-key',
+      GROCERY_REGISTRATION_MAIL_FROM: 'grocery@example.test', GROCERY_REGISTRATION_POCKET_ID_KEY: 'fixture-pocket-key',
+      GROCERY_REGISTRATION_POCKET_ID_GROUP: registrationGroup, GROCERY_REGISTRATION_HASH_KEY: Buffer.alloc(32, 13).toString('base64'),
+    });
     const db = await openDatabase(file);
     databases.push(db);
     const vault = createVault(env);
@@ -221,6 +271,7 @@ export async function personalAccountStand({ now = Date.now, statusNow, provisio
     };
     await start();
     return { ca, origin, issuer, fetcher, env, db, pi, piFile, owner, ownerInfo, member, calls: provider.calls, mcpToken: provider.mcpToken, signInLegacy, stage,
+      registration: { users: provider.users, mail: provider.mail, enrollment: provider.enrollment },
       legacyUrl: `http://127.0.0.1:${legacy.address().port}/account`, close,
       get privateUrl() { return `http://127.0.0.1:${account.address().port}/account`; },
       async restart() { await closeServer(account); await start(); },

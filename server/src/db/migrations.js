@@ -18,6 +18,14 @@ export const PERSONAL_SHUFERSAL_GUARDS = ['INSERT', 'UPDATE', 'DELETE'].map(oper
     BEGIN SELECT RAISE(ABORT, 'GROCERY_CENTRAL_WRITES_LOCKED'); END` };
 });
 
+export const REGISTRATION_GUARDS = ['public_registrations', 'registration_mail_attempts'].flatMap(table =>
+  ['INSERT', 'UPDATE', 'DELETE'].map(operation => {
+    const name = `grocery_registration_guard_${table}_${operation.toLowerCase()}`;
+    return { name, sql: `CREATE TRIGGER ${name} BEFORE ${operation} ON ${table}
+    WHEN EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'trigger' AND name = 'grocery_central_guard_users_insert')
+    BEGIN SELECT RAISE(ABORT, 'GROCERY_CENTRAL_WRITES_LOCKED'); END` };
+  }));
+
 export const MIGRATIONS = [
   {
     version: 1,
@@ -206,6 +214,27 @@ export const MIGRATIONS = [
         worker TEXT,
         outcome TEXT NOT NULL CHECK (outcome IN ('pending', 'running', 'connected', 'rejected', 'verification_failed', 'unknown', 'expired', 'disconnected'))
       );
+    `,
+  },
+  {
+    version: 6,
+    name: 'public account enrollment',
+    sql: `
+      ALTER TABLE users ADD COLUMN public_registration INTEGER NOT NULL DEFAULT 0 CHECK (public_registration IN (0, 1));
+      CREATE TABLE public_registrations (
+        email_hash TEXT PRIMARY KEY,
+        email_enc TEXT,
+        code_hash TEXT UNIQUE,
+        browser_hash TEXT UNIQUE,
+        provider_subject TEXT NOT NULL UNIQUE,
+        requested_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        attempted INTEGER NOT NULL DEFAULT 0 CHECK (attempted IN (0, 1)),
+        phase TEXT NOT NULL CHECK (phase IN ('pending', 'provisioning', 'ready'))
+      );
+      CREATE TABLE registration_mail_attempts (at INTEGER NOT NULL);
+      CREATE INDEX registration_mail_at ON registration_mail_attempts (at);
+      ${REGISTRATION_GUARDS.map(({ sql }) => sql + ';').join('\n')}
     `,
   },
 ];

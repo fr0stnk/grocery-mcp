@@ -341,6 +341,20 @@ npm run test:account
 
 The automated scenario checks first and repeat sign-in, refusal of unknown and disabled users, cookie and callback handling, cross-session form rejection, profile isolation and compatibility with the Pi guard. Set `GROCERY_TEST_SENTINEL_DIR` and `GROCERY_TEST_PI_DIR` to existing writable test mounts when running in a container. The fixture creates a disposable subdirectory in each mount. If the container lacks OpenSSL, point `GROCERY_TEST_TLS_DIR` to a read-only test certificate directory containing `local-cert.pem` and `local-key.pem` for `localhost` and `127.0.0.1`.
 
+### Public registration
+
+When `GROCERY_PUBLIC_REGISTRATION=1`, `/account` offers **Create an account**. Grocery emails a 15-minute verification code and a link to the form. Opening the link displays the form. Submitting the one-use code over HTTPS creates a Pocket ID user and shows a separate 20-minute code. Copy that code into Pocket ID, add a passkey, then return to Grocery and select **Continue with passkey**. Grocery checks the signed OIDC login for passkey authentication and the verified email against the pending enrollment for that exact Pocket ID subject and browser.
+
+The new profile has zero store grants and selections. MCP uses that profile’s stored identity and explicit store selection. A store owner can grant access through the existing sharing flow. Personal Shufersal can connect through the separately enabled pilot. Reserved owner, household and invited addresses follow their existing entry points. When public registration is enabled, an already linked owner or household account requires its existing OIDC subject. Turning the flag off suspends sign-in to publicly enrolled profiles until it is enabled again.
+
+Run the isolated acceptance from `server/`. It requires Node.js and OpenSSL and uses a local HTTPS mail fixture and issuer with disposable SQLite databases.
+
+```bash
+node --test test/public-registration.test.js
+```
+
+[Mail and Pocket ID setup](../deploy/README.md#public-registration)
+
 ## Errors
 
 Errors from the server's own tools are JSON with a stable code:

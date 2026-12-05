@@ -80,9 +80,31 @@ ${content}
 </main></body></html>`;
 }
 
-export function renderSignIn() {
+export function renderSignIn(publicRegistration = false) {
   return accountPage(`<header><h1>Grocery account</h1></header>
-<section><p>Sign in with the email on your invitation.</p><a class="button" href="/account/login">Sign in</a></section>`);
+<section><p>${publicRegistration ? 'Use your Pocket ID passkey to sign in.' : 'Sign in with the email on your invitation.'}</p>
+<a class="button" href="/account/login">Sign in</a>
+${publicRegistration ? '<p><a href="/account/register">Create an account</a></p>' : ''}</section>`);
+}
+
+export function renderRegistration(step, { enrollmentCode, issuer } = {}) {
+  const views = {
+    request: `<form method="post" action="/account/register">
+      ${field('email', 'Email', '', { type: 'email', required: true, autocomplete: 'email', dir: 'ltr' })}
+      <button type="submit">Send verification code</button></form>`,
+    sent: '<p>If registration is available for that address, a verification code will arrive by email.</p><p><a href="/account/register/confirm">Enter verification code</a></p>',
+    confirm: `<form method="post" action="/account/register/confirm">
+      ${field('code', 'Verification code', '', { required: true, autocomplete: 'one-time-code', dir: 'ltr' })}
+      <button type="submit">Confirm email</button></form>`,
+    enroll: enrollmentCode ? `<p>Copy this one-time code and enter it in Pocket ID within 20 minutes.</p>
+      <p dir="ltr"><strong>${esc(enrollmentCode)}</strong></p>
+      <p><a href="${esc(new URL('/login/alternative/code', issuer).href)}" target="_blank" rel="noopener noreferrer">Open Pocket ID</a></p>
+      <p>Add your passkey in Pocket ID, then return to finish your Grocery registration.</p>` : '',
+  };
+  const continueForm = step === 'continue' || step === 'enroll' ?
+    '<form method="post" action="/account/register/continue"><button type="submit">Continue with passkey</button></form>' : '';
+  return accountPage(`<header><h1>Create a Grocery account</h1></header>
+<section>${views[step] ?? ''}${continueForm}<p><a href="/account">Back to Grocery account</a></p></section>`);
 }
 
 const shufersalNotices = {

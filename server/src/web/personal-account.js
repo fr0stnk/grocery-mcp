@@ -5,6 +5,7 @@ import { createBrowserIdentities, parseAccountInvites } from '../db/browser-iden
 import { hasCentralWriteGuard } from '../db/central-write-guard.js';
 import { databaseFile, openDatabase, transaction } from '../db/database.js';
 import { parseMembers } from '../db/identities.js';
+import { createPublicRegistration, REGISTRATION_AGE } from '../db/public-registration.js';
 import { storeAccountsFor } from '../db/people.js';
 import { createProfileStore } from '../db/profile.js';
 import { createStoreAccessManager, createStoreSelections } from '../db/store-access.js';
@@ -17,12 +18,15 @@ import { validAccountId } from '../store-routing-contract.js';
 import { ACCOUNT_HEADERS, readForm } from './account.js';
 import { ACCOUNT_SESSION_COOKIE as SESSION_COOKIE, readBrowserCookie } from './browser-cookies.js';
 import { ACCOUNT_CALLBACK, createBrowserOidc, httpsUrl } from './browser-oidc.js';
-import { renderPage, renderShufersalConnect, renderShufersalCredentials, renderSignIn, renderStoreAccountDetail } from './pages.js';
+import { renderPage, renderRegistration, renderShufersalConnect, renderShufersalCredentials, renderSignIn, renderStoreAccountDetail } from './pages.js';
 import { SHUFERSAL_CREDENTIALS } from './pi-shufersal-login.js';
+import { registrationServices } from './registration-services.js';
 
 const LOGIN_COOKIE = '__Host-grocery_login';
 const LOGIN_AGE = 600;
 const SESSION_AGE = 28_800;
+const REGISTRATION_COOKIE = '__Host-grocery_registration';
+const REGISTRATION_PATH = '/account/register';
 const STORE_ACTIONS = {
   'select-store-account': ['store_account_id'],
   'grant-store-access': ['store_account_id', 'recipient_email', 'role'],
@@ -75,7 +79,7 @@ function records(age, now) {
   };
 }
 
-function personalAccountHandler({ origin, db, vault, oidc, identities, shufersal, storeAccess, requestPi, now, statusNow }) {
+function personalAccountHandler({ origin, db, vault, oidc, identities, shufersal, storeAccess, requestPi, now, statusNow, registration }) {
   const logins = records(LOGIN_AGE, now);
   const sessions = records(SESSION_AGE, now);
   const selections = shufersal && createStoreSelections(db);
@@ -106,8 +110,43 @@ function personalAccountHandler({ origin, db, vault, oidc, identities, shufersal
 
     const session = readBrowserCookie(req, SESSION_COOKIE);
     const loginId = readBrowserCookie(req, LOGIN_COOKIE);
+    const registrationBrowser = readBrowserCookie(req, REGISTRATION_COOKIE);
     try {
       if (req.method === 'GET' && url.pathname === '/') return redirect('/account');
+      if (url.pathname === REGISTRATION_PATH || url.pathname.startsWith(REGISTRATION_PATH + '/')) {
+        const path = url.pathname.slice(REGISTRATION_PATH.length);
+        if (!registration || !['', '/confirm', '/continue'].includes(path)) return send(404, 'Not found.');
+        if (req.method === 'GET') {
+          if (path === '/continue' && !registration.ready(registrationBrowser)) return redirect(REGISTRATION_PATH);
+          return page(200, renderRegistration(path === '/confirm' ? 'confirm' : path === '/continue' ? 'continue' : 'request'));
+        }
+        if (req.method !== 'POST') return send(405, 'Use a form to continue.');
+        if (req.headers.origin !== origin.origin) return send(403, 'Cross-site form refused.');
+        if (req.headers['content-type']?.split(';', 1)[0] !== 'application/x-www-form-urlencoded') return send(415, 'Use a form to continue.');
+        const fields = await readForm(req, { limit: 2048, rejectDuplicates: true });
+        const field = path === '/confirm' ? 'code' : path === '' ? 'email' : null;
+        if (Object.keys(fields).some(key => key !== field)) return send(400, 'Unexpected form field.');
+        if (path === '') {
+          registration.request(fields.email);
+          return page(202, renderRegistration('sent'));
+        }
+        if (path === '/confirm') {
+          const { browser, enrollmentCode } = await registration.confirm(fields.code).catch(error => {
+            if (error.code !== 'FORBIDDEN') throw error;
+            return { browser: null };
+          });
+          if (!browser) return send(403, 'Registration could not be completed. Start again after the enrollment window expires.');
+          return send(200, renderRegistration('enroll', { enrollmentCode, issuer: oidc.issuer }), {
+            'content-type': 'text/html; charset=utf-8', 'set-cookie': setCookie(REGISTRATION_COOKIE, browser, REGISTRATION_AGE),
+          });
+        }
+        if (!registration.ready(registrationBrowser)) return send(403, 'This enrollment has expired. Start again.');
+        logins.delete(loginId);
+        const login = await oidc.start({ passkey: true });
+        const id = logins.add({ ...login, registrationBrowser, returnPath: '/account' });
+        if (!id) return send(429, 'Sign-in is busy. Try again shortly.');
+        return redirect(login.url.href, setCookie(LOGIN_COOKIE, id, LOGIN_AGE));
+      }
       if (req.method === 'GET' && url.pathname === '/account/login') {
         const targets = url.searchParams.getAll('store_account_id');
         const [accountId] = targets;
@@ -129,15 +168,18 @@ function personalAccountHandler({ origin, db, vault, oidc, identities, shufersal
         }
         logins.delete(loginId);
         const headers = { 'set-cookie': clearCookie(LOGIN_COOKIE), 'referrer-policy': 'no-referrer' };
+        if (login.registrationBrowser && (!registration || login.registrationBrowser !== registrationBrowser)) {
+          return send(403, 'This enrollment does not match your browser.', headers);
+        }
         let verified;
         try {
-          verified = await oidc.finish(url, login, identities.knows);
+          verified = await oidc.finish(url, login, login.registrationBrowser ? () => false : identities.knows);
         } catch {
           return send(400, 'Sign-in could not be verified. Start again.', headers);
         }
         let user;
         try {
-          user = identities.signIn(verified.subject, verified.email);
+          user = login.registrationBrowser ? registration.finish(registrationBrowser, verified) : identities.signIn(verified.subject, verified.email);
         } catch (error) {
           if (error.code === 'FORBIDDEN') return send(403, error.message, headers);
           throw error;
@@ -146,7 +188,8 @@ function personalAccountHandler({ origin, db, vault, oidc, identities, shufersal
         sessions.delete(session);
         const id = sessions.add(user);
         if (!id) return send(429, 'Sign-in is busy. Try again shortly.', headers);
-        return redirect(login.returnPath, [clearCookie(LOGIN_COOKIE), setCookie(SESSION_COOKIE, id, SESSION_AGE)]);
+        return redirect(login.returnPath, [clearCookie(LOGIN_COOKIE), setCookie(SESSION_COOKIE, id, SESSION_AGE),
+          ...(login.registrationBrowser ? [clearCookie(REGISTRATION_COOKIE)] : [])]);
       }
 
       const user = sessions.get(session);
@@ -175,7 +218,7 @@ function personalAccountHandler({ origin, db, vault, oidc, identities, shufersal
           csrf: action => csrfToken(session, action) }));
       }
       if (req.method === 'GET' && url.pathname === '/account') {
-        return page(200, user ? await view(identities.requireUser(user), session) : renderSignIn());
+        return page(200, user ? await view(identities.requireUser(user), session) : renderSignIn(Boolean(registration)));
       }
       const action = url.pathname.startsWith('/account/') ? url.pathname.slice('/account/'.length) : null;
       if (req.method !== 'POST' || !Object.hasOwn(FIELDS, action)) return send(404, 'Not found.');
@@ -270,11 +313,15 @@ export async function startPersonalAccount(env = process.env, { now = Date.now, 
   }
   const invites = parseAccountInvites(env.GROCERY_PERSONAL_ACCOUNT_INVITES);
   const members = parseMembers(env.GROCERY_OAUTH_USERS);
+  const allowPublicRegistration = env.GROCERY_PUBLIC_REGISTRATION === '1';
+  if (allowPublicRegistration && env.GROCERY_STORE_ACCOUNT_ROUTING !== '1') throw new Error('Public registration requires scoped store account routing');
+  const services = allowPublicRegistration ? registrationServices(env, issuer, origin, fetcher) : null;
   const db = await openDatabase(databaseFile(env));
   try {
     if (hasCentralWriteGuard(db)) throw new Error('The personal account requires writable central data on Sentinel');
     const oidc = await createBrowserOidc({ issuer, origin, clientId, secret, fetcher });
-    const identities = createBrowserIdentities(db, { issuer: oidc.issuer, ownerEmail: env.GROCERY_OWNER_EMAIL, invites, members, now });
+    const identities = createBrowserIdentities(db, { issuer: oidc.issuer, ownerEmail: env.GROCERY_OWNER_EMAIL, invites, members, allowPublicRegistration, now });
+    const registration = services && createPublicRegistration(db, { issuer: oidc.issuer, vault, identities, now, services });
     const storeAccess = env.GROCERY_STORE_ACCOUNT_ROUTING === '1' ? createStoreAccessManager(db, { issuer: oidc.issuer, recipient: identities.recipient, now }) : null;
     const peer = storeAccess && !requestPi ? readPeerConfig(env, 'sentinel') : null;
     const sendPi = requestPi ?? (peer ? createPeerClient({ ...peer, timeoutMs: 8000 }) : null);
@@ -284,7 +331,7 @@ export async function startPersonalAccount(env = process.env, { now = Date.now, 
       shufersal = createSentinelShufersal({ db, now, requestPi: sendPi });
       shufersal.revokeAll();
     }
-    const server = http.createServer(personalAccountHandler({ origin, db, vault, oidc, identities, shufersal, storeAccess, requestPi: sendPi, now, statusNow }));
+    const server = http.createServer(personalAccountHandler({ origin, db, vault, oidc, identities, shufersal, storeAccess, requestPi: sendPi, now, statusNow, registration }));
     await new Promise((resolve, reject) => {
       server.once('error', reject);
       server.listen(port, '127.0.0.1', resolve);

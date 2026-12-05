@@ -1,7 +1,7 @@
 import { ACCOUNT_TOOL } from './accounts.js';
 import { createGroceryToolHandlers, forwardedTools } from './app.js';
 import { MAX_QUERY } from './catalog-rpc.js';
-import { ROLES } from './db/identities.js';
+import { REGISTERED_ROLE, ROLES } from './db/identities.js';
 import { ADD_BASKET_TOOL } from './order.js';
 import { searchStore } from './search.js';
 import { ACCOUNT_STATUS_OPERATION } from './store-account-status.js';
@@ -17,6 +17,7 @@ function authorizedScope(request, readOnly) {
   const accounts = scope.map(row => {
     const binding = checkBinding(row);
     if (typeof row.write !== 'boolean' || typeof row.explicit !== 'boolean') throw invalid();
+    if (principal.role === REGISTERED_ROLE && !row.explicit) throw routeError('FORBIDDEN', binding.id);
     return { ...binding, explicit: row.explicit, write: row.write && !readOnly && principal.role !== 'viewer' && principal.readOnly !== true };
   });
   if (new Set(accounts.map(a => a.store)).size !== accounts.length || new Set(accounts.map(a => a.id)).size !== accounts.length) throw invalid();
