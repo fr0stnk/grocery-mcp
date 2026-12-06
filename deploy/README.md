@@ -154,6 +154,8 @@ The [local stand](../server/README.md#personal-account-stand) starts its own TLS
 
 ### Public registration
 
+Deploy the matching Pocket ID passkey-handoff build and the mail relay that supports HTML and plain text before switching on enrollment. Confirm the full browser path with both email options on a test issuer first.
+
 Start with `GROCERY_PUBLIC_REGISTRATION=0` on the account and Sentinel peer services and `GROCERY_PUBLIC_ENROLLMENT=0` on the account service. Use `GROCERY_STORE_ACCOUNT_ROUTING=1` and matching Grocery images on Pi and Sentinel. The first flag lets previously enrolled identities use the account page and MCP. The second opens enrollment and permits an unfinished enrollment callback to create a Grocery profile. Pocket ID open signup stays disabled. [Environment example](sentinel-account.env.example)
 
 **Private provisioner.** Add `compose.sentinel-registration.yaml` to the Sentinel account project and enable the `registration` and `personal-account` profiles. The provisioner exposes the single enrollment method on a mode-0600 Unix socket. The personal account service mounts the socket volume read-only. Grocery confirms the email before sending its enrollment proof. The provisioner checks the proof and expected email hash against read-only central SQLite. Its separate journal records the original subject and an unpredictable Pocket ID username before the first upstream call. A later confirmed attempt can recover only that account after the code lifetime has passed. Back up the journal as private state together with the central snapshot. Keep only the provisioner on its journal volume.

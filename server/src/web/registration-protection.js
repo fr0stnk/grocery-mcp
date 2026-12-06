@@ -15,6 +15,8 @@ const CONTENT = {
 };
 const implementations = {
   'bootstrap.js': new URL('./registration-widget.js', import.meta.url),
+  'confirm.js': new URL('./registration-confirm.js', import.meta.url),
+  'handoff.js': new URL('./registration-handoff.js', import.meta.url),
   'altcha.js': import.meta.resolve('altcha/external'),
   'worker.js': import.meta.resolve('altcha/workers/pbkdf2'),
   'altcha.css': import.meta.resolve('altcha/altcha.css'),

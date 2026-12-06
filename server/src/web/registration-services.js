@@ -4,6 +4,7 @@ import https from 'node:https';
 import path from 'node:path';
 import { validPocketCode } from '../db/public-registration.js';
 import { httpsUrl } from './browser-oidc.js';
+import { registrationEmailMessage } from './registration-email.js';
 
 const failed = status => Object.assign(new Error('Registration service unavailable'), { status });
 export const registrationSocket = '/data/grocery-registration-ipc/provision.sock';
@@ -74,14 +75,11 @@ export function registrationServices(env, origin, fetcher = fetch) {
 
   return {
     hashKey,
-    async sendEmail(email, code) {
-      const link = new URL('/account/register/confirm', origin).href;
+    async sendEmail(email, code, proof) {
       const request = {
         method: 'POST', redirect: 'error', signal: AbortSignal.timeout(8000),
         headers: { 'content-type': 'application/json', authorization: `Bearer ${mailToken}` },
-        body: JSON.stringify({ from, to: email, subject: 'Confirm your Grocery registration',
-          text: `Open ${link} and enter this one-time code within 15 minutes:\n\n${code}\n\nIf you did not request registration, you can ignore this message.`,
-        }),
+        body: JSON.stringify({ from, to: email, ...registrationEmailMessage(origin, code, proof) }),
       };
       let status;
       if (ca) {

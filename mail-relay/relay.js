@@ -6,6 +6,7 @@ import { bearerToken, relayConfig, tokenDigest, validMailbox } from './config.js
 import { createSesSender } from './ses.js';
 
 const MAX_BODY_BYTES = 16_384;
+const MESSAGE_FIELDS = new Set(['from', 'to', 'subject', 'text', 'html']);
 const MAX_IN_FLIGHT = 8;
 const BODY_TIMEOUT_MS = 1500;
 const UPSTREAM_TIMEOUT_MS = 5000;
@@ -59,11 +60,12 @@ function readBody(request, timeout) {
 }
 
 function validMessage(body) {
-  return body && Object.keys(body).length === 4 && validMailbox(body.from) && validMailbox(body.to) &&
+  return body && Object.keys(body).every(key => MESSAGE_FIELDS.has(key)) && validMailbox(body.from) && validMailbox(body.to) &&
     typeof body.subject === 'string' && body.subject.trim() && Buffer.byteLength(body.subject) <= 512 &&
     // Reject mail header controls without limiting the language used in the subject.
     ![...body.subject].some(char => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127) &&
-    typeof body.text === 'string' && body.text.trim() && Buffer.byteLength(body.text) <= 12_288;
+    typeof body.text === 'string' && body.text.trim() && Buffer.byteLength(body.text) <= 12_288 &&
+    (!Object.hasOwn(body, 'html') || (typeof body.html === 'string' && body.html.trim() && Buffer.byteLength(body.html) <= 12_288));
 }
 
 export async function startMailRelay({

@@ -12,8 +12,8 @@ const identifier = name => '"' + name.replaceAll('"', '""') + '"';
 
 function rules(db) {
   const versions = db.prepare('SELECT version FROM schema_migrations ORDER BY version').all().map(row => row.version);
-  if (versions.length < 3 || versions.length > 8 || versions.some((version, index) => version !== index + 1)) {
-    throw new Error('The central write guard requires a complete Grocery schema through a version from 3 to 8');
+  if (versions.length < 3 || versions.length > 9 || versions.some((version, index) => version !== index + 1)) {
+    throw new Error('The central write guard requires a complete Grocery schema through a version from 3 to 9');
   }
   const lookup = db.prepare("SELECT sql FROM sqlite_schema WHERE type = 'trigger' AND name = ?");
   const missing = set => set.some(({ name, sql }) => lookup.get(name)?.sql !== sql);

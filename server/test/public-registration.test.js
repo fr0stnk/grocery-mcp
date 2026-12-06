@@ -26,7 +26,10 @@ const enrollmentLoginCookie = '__Host-grocery_enrollment_login';
 const accountCookie = '__Host-grocery_account';
 const getCookie = (res, name) => res.headers.getSetCookie().find(value => value.startsWith(name + '='));
 const pair = (res, name) => getCookie(res, name)?.split(';', 1)[0];
-const emailCode = message => message.text.split('\n')[2];
+const emailCode = message => /^Verification code: (.+)$/m.exec(message.text)[1];
+const emailLink = message => new URL(/^Confirm email: (\S+)$/m.exec(message.text)[1]);
+const emailProof = message => new URLSearchParams(emailLink(message).hash.slice(1)).get('proof');
+const handoffUrl = async response => new URL(/id="passkey-handoff"[^>]+href="([^"]+)"/.exec(await response.clone().text())[1].replaceAll('&amp;', '&'));
 
 function browser(stand) {
   let browserCount = 0;
@@ -53,12 +56,14 @@ function browser(stand) {
     form.set('altcha', await challenge(fixtureHeaders));
     return rawPost(url, form, cookie, fixtureHeaders);
   }
-  async function begin(who, variant, enrollment) {
-    const started = enrollment ? await request(root + '/continue', enrollment) : await request('/account/login');
-    assert.equal(started.status, 303);
-    const authorization = new URL(started.headers.get('location'));
+  async function begin(who, variant, enrollment, handoff) {
+    const started = handoff ?? (enrollment ? await request(root + '/continue', enrollment) : await request('/account/login'));
+    assert.equal(started.status, handoff ? 200 : 303);
+    const location = handoff ? await handoffUrl(started) : new URL(started.headers.get('location'));
+    const authorization = handoff ? new URL(new URLSearchParams(location.hash.slice(1)).get('enrollment'), location.origin) : location;
     assert.equal(authorization.origin, stand.issuer);
-    assert.equal(authorization.searchParams.get('prompt'), enrollment ? 'login' : null);
+    assert.equal(authorization.searchParams.get('prompt'), enrollment && !handoff ? 'login' : null);
+    if (handoff) assert.equal(authorization.searchParams.get('max_age'), '180');
     authorization.searchParams.set('fixture_user', who);
     if (variant) authorization.searchParams.set('fixture_case', variant);
     const authorized = await request(authorization);
@@ -67,6 +72,7 @@ function browser(stand) {
     const login = pair(started, enrollment ? enrollmentLoginCookie : loginCookie);
     return { complete: (cookie = enrollment) => request(target, [login, cookie].filter(Boolean).join('; ')) };
   }
+
   return { request, post, rawPost, challenge, begin };
 }
 
@@ -78,7 +84,8 @@ async function waitForMail(stand, count) {
 }
 
 test('public enrollment uses verified mail and passkey, then exposes only explicitly selected scoped grants', async t => {
-  const stand = await personalAccountStand({ registration: true });
+  const logs = [];
+  const stand = await personalAccountStand({ registration: true, logRegistration: event => logs.push(event) });
   t.after(() => stand.close());
   const { db, pi, env, issuer, owner, member, registration: { users, enrollment } } = stand;
   const { request, post, begin } = browser(stand);
@@ -130,18 +137,22 @@ test('public enrollment uses verified mail and passkey, then exposes only explic
   assert.equal((await (await begin('first')).complete()).status, 303);
   assert.equal(db.prepare('SELECT count(*) AS n FROM identities WHERE subject=?').get(inviteSubject).n, 1);
 
-  const confirmation = await Promise.all([post(root + '/confirm', { code }), post(root + '/confirm', { code })]);
+  const confirmation = await Promise.all([
+    post(root + '/confirm', { code: code.toLowerCase() }), post(root + '/confirm', { proof: emailProof(mail) }),
+  ]);
   assert.deepEqual(confirmation.map(response => response.status).sort(), [200, 403]);
   const confirmed = confirmation.find(response => response.ok);
   const enrolled = pair(confirmed, enrollmentCookie);
-  const page = await confirmed.text();
-  assert.match(page, /TestCode0001/);
-  assert.match(page, /\/login\/alternative\/code"/);
-  assert.match(page, /href="\/account\/register\/continue"/);
-  assert.match(page, /\/logout"/);
+  const issuerHandoff = await handoffUrl(confirmed);
+  assert.equal(issuerHandoff.origin, issuer);
+  assert.equal(issuerHandoff.pathname, '/login/alternative/code');
+  assert.equal(issuerHandoff.search, '');
+  const handoff = new URLSearchParams(issuerHandoff.hash.slice(1));
+  assert.equal(handoff.get('code'), 'TestCode0001');
+  assert.equal(new URL(handoff.get('enrollment'), issuer).searchParams.get('max_age'), '180');
+  assert.doesNotMatch(await confirmed.clone().text(), /<strong>TestCode0001<\/strong>/);
   assert.match(getCookie(confirmed, enrollmentCookie), /HttpOnly; Secure; SameSite=Lax; Max-Age=1800$/);
   assert.equal(confirmed.headers.get('cache-control'), 'no-store');
-  assert.doesNotMatch(page, new RegExp(address + '|' + code));
   assert.equal(users.get(reservation.provider_subject).email, address);
   assert.equal(enrollment.codes, 1);
   assert.equal(registered().length, 0);
@@ -151,12 +162,12 @@ test('public enrollment uses verified mail and passkey, then exposes only explic
   const subject = reservation.provider_subject;
   await assert.rejects(() => authenticate(stand.mcpToken(subject, { email: ownerLogin.email, role: 'owner' })), { code: 'FORBIDDEN' });
   for (const [who, variant, status] of [
-    [subject, 'owner-email', 403], [subject, 'otp', 403], [subject, 'unverified', 403],
+    [subject, 'owner-email', 403], [subject, 'otp', 403], [subject, 'stale-auth', 403], [subject, 'unverified', 403],
     [subject, 'nonce', 400], ['owner', '', 403],
   ]) {
-    const response = await (await begin(who, variant, enrolled)).complete();
+    const response = await (await begin(who, variant, enrolled, variant === 'otp' ? confirmed : undefined)).complete();
     assert.equal(response.status, status, variant || who);
-    if (variant === 'otp') assert.match(await response.text(), /Continue with passkey/);
+    if (variant === 'otp') assert.match(await response.text(), /Try your passkey again/);
     assert.equal(registered().length, 0);
   }
   const wrongBrowser = await begin(subject, '', enrolled);
@@ -173,6 +184,14 @@ test('public enrollment uses verified mail and passkey, then exposes only explic
   const session = pair(callbacks.find(response => response.status === 303), accountCookie);
   const [{ id }] = registered();
   assert.equal(registered().length, 1);
+  assert.deepEqual(new Set(logs.filter(event => event.attemptId).map(event => event.attemptId)), new Set([reservation.attempt_id]));
+  const reasons = new Set(logs.filter(event => event.stage === 'callback').map(event => event.reason));
+  for (const reason of ['subject_mismatch', 'fresh_passkey_required', 'verified_email_mismatch', 'browser_state_mismatch', 'oidc_verification_failed']) {
+    assert.ok(reasons.has(reason), reason);
+  }
+  assert.ok(logs.some(event => event.stage === 'mail' && event.outcome === 'accepted'));
+  assert.ok(logs.some(event => event.stage === 'callback' && event.outcome === 'completed'));
+  assert.ok([address, code, emailProof(mail), subject, 'TestCode0001'].every(secret => !JSON.stringify(logs).includes(secret)));
   assert.equal(attempts().length, 0);
   assert.match(await (await request('/account', session)).text(), /registered@example\.test/);
   assert.equal((await (await begin(subject)).complete()).status, 303);
@@ -489,21 +508,37 @@ test('closing enrollment preserves existing browser and MCP identities and makes
   t.after(() => stand.close());
   const { request, post, begin } = browser(stand);
   const count = () => stand.db.prepare('SELECT count(*) AS n FROM users WHERE public_registration=1').get().n;
-  async function enroll(email, mailCount) {
-    assert.equal((await post(root, { email })).status, 202);
-    const confirmed = await post(root + '/confirm', { code: emailCode(await waitForMail(stand, mailCount)) });
+  async function enroll(mail) {
+    const link = emailLink(mail);
+    const code = emailCode(mail);
+    const proof = emailProof(mail);
+    assert.ok(proof && proof !== code);
+    assert.equal(link.search, '');
+    const scanner = await request(link);
+    assert.equal(scanner.status, 200);
+    assert.equal(scanner.headers.get('referrer-policy'), 'same-origin');
+    assert.doesNotMatch(await scanner.text(), new RegExp(proof + '|' + code));
+    const confirmed = await post(root + '/confirm', { proof });
     assert.equal(confirmed.status, 200);
     const reserved = stand.db.prepare("SELECT provider_subject AS subject FROM public_registrations WHERE phase='ready'").get();
-    return { subject: reserved.subject, browser: pair(confirmed, enrollmentCookie) };
+    return { subject: reserved.subject, browser: pair(confirmed, enrollmentCookie), confirmed };
   }
-  const first = await enroll('first-public@example.test', 1);
-  const pending = await begin(first.subject, '', first.browser);
+  assert.equal((await post(root, { email: 'first-public@example.test' })).status, 202);
+  const firstMail = await waitForMail(stand, 1);
+  const first = await enroll(firstMail);
+  const pending = await begin(first.subject, '', first.browser, first.confirmed);
   assert.equal((await request(root + '/continue', first.browser)).status, 429);
+  assert.equal((await post(root, { email: 'next-public@example.test' })).status, 202);
+  const queued = await waitForMail(stand, 2);
+  assert.equal((await post(root + '/confirm', { proof: emailProof(queued) })).status, 429);
+  assert.equal(stand.db.prepare("SELECT count(*) AS n FROM public_registrations WHERE phase='pending'").get().n, 1);
+  assert.equal(stand.registration.enrollment.codes, 1);
   assert.equal((await (await begin('owner')).complete()).status, 303);
   assert.equal((await pending.complete()).status, 303);
+  assert.equal((await post(root + '/confirm', { code: emailCode(firstMail) })).status, 403);
   assert.equal(count(), 1);
-  const next = await enroll('next-public@example.test', 2);
-  const old = await begin(next.subject, '', next.browser);
+  const next = await enroll(queued);
+  const old = await begin(next.subject, '', next.browser, next.confirmed);
   stand.env.GROCERY_PUBLIC_ENROLLMENT = '0';
   delete stand.env.GROCERY_REGISTRATION_MAIL_URL;
   delete stand.env.GROCERY_REGISTRATION_MAIL_TOKEN;

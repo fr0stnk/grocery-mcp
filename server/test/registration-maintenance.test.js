@@ -248,14 +248,14 @@ test('new mail and reconfirmation preserve the first enrollment expiration and c
     report: record => reports.push(record),
   });
   registration.request(email);
-  const first = await registration.confirm(sent[0]);
+  const first = await registration.confirm({ code: sent[0] });
   const expiration = row().expires_at;
   const subject = row().provider_subject;
   assert.equal(row().first_attempt_expires_at, expiration);
   time = expiration + hour;
   registration.request(email);
   assert.ok(row().expires_at > expiration);
-  await registration.confirm(sent[1]);
+  await registration.confirm({ code: sent[1] });
   assert.equal(row().first_attempt_expires_at, expiration);
   assert.equal(row().provider_subject, subject);
 

@@ -13,6 +13,11 @@ on:
       - "compose.sentinel-mail-relay.yaml"
       - ".github/workflows/mail-relay.yml"
   workflow_dispatch:
+    inputs:
+      publish_candidate:
+        description: Publish a SHA-pinned mail relay candidate for testing
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -45,7 +50,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
-      - if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+      - if: (github.event_name != 'pull_request' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.publish_candidate)
         uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
           registry: ghcr.io
@@ -56,13 +61,13 @@ jobs:
         with:
           context: mail-relay
           platforms: linux/amd64,linux/arm64
-          push: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+          push: ${{ (github.event_name != 'pull_request' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.publish_candidate) }}
           tags: ghcr.io/${{ github.repository_owner }}/grocery-mcp-mail-relay:sha-${{ github.sha }}
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
       - name: Record published digest
-        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        if: (github.event_name != 'pull_request' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.publish_candidate)
         env:
           IMAGE_DIGEST: ${{ steps.build.outputs.digest }}
         run: printf 'Mail relay OCI digest %s\n' "$IMAGE_DIGEST" | tee -a "$GITHUB_STEP_SUMMARY"
