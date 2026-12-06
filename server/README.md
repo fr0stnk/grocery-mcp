@@ -325,7 +325,7 @@ First sign-in creates one Grocery profile on Sentinel with zero store grants. Re
 
 Users edit their own name, phone and delivery address. The verified sign-in email is read-only. Profile and address edits use the existing encryption for phone and address details. Each write checks its origin and a form token tied to the current session. Login cookies last 10 minutes and session cookies last 8 hours. Both are `HttpOnly`, `Secure`, and `SameSite=Lax`. A service restart requires a fresh browser sign-in. User IDs and profiles persist in SQLite.
 
-The signed-in personal account shows each granted store account’s connection status, role and default selection before the profile and delivery forms. The overview reads Pi session metadata in parallel with a short timeout. Open a connection detail page for a live check. Empty and unavailable states have separate messages. The sign-in email is read-only, and the account layout supports narrow screens and the browser’s light or dark preference.
+The signed-in personal account shows each granted store account’s connection status, role and default selection before the profile and delivery forms. The overview reads Pi session metadata in parallel with a short timeout. Saved connection means a login is configured. Open its connection detail page for a live check. Empty and unavailable states have separate messages. The sign-in email is read-only, and the account layout supports narrow screens and the browser’s light or dark preference.
 
 ### Personal account stand
 

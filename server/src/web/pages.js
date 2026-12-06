@@ -146,7 +146,7 @@ ${action === 'retry' ? `<p><a href="${esc(accountDetailPath(id))}">Check again</
 
 function statusPill(status) {
   const labels = {
-    [ACCOUNT_STATUS.connected]: ['Connected', 'good'],
+    [ACCOUNT_STATUS.connected]: status.loggedIn === true ? ['Connected', 'good'] : ['Saved connection', 'neutral'],
     [ACCOUNT_STATUS.expiring]: ['Expires soon', 'warn'],
     [ACCOUNT_STATUS.reconnect]: status.reason === 'missing' ? ['Not connected', 'neutral'] :
       status.reason === 'expired' ? ['Expired', 'bad'] : ['Sign-in required', 'bad'],

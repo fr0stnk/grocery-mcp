@@ -184,6 +184,9 @@ test('connection status follows the exact selection, Pi clock, session and brows
   const both = await status(O);
   assert.deepEqual(Object.values(both.stores).map(status => status.code), [STATUS.connected, STATUS.connected]);
   assert.deepEqual(both.warnings, []);
+  const savedConnections = await page(oBrowser);
+  assert.match(savedConnections, /data-status-code="ACCOUNT_CONNECTED">Saved connection<\/span>/);
+  assert.doesNotMatch(savedConnections, /data-status-code="ACCOUNT_CONNECTED">Connected<\/span>/);
   fixture.statusMode('A', 'reset');
   const partial = await status(O);
   assert.equal(partial.stores[store].code, STATUS.unavailable);
