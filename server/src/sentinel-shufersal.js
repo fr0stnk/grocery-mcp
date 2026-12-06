@@ -46,9 +46,9 @@ export function createSentinelShufersal({ db, requestPi, now = Date.now }) {
     return row;
   }
 
-  async function askPi(action, row, extra = {}) {
+  async function askPi(action, row, extra = {}, options) {
     const binding = bindingFor(row);
-    const response = await requestPi({ op: LOGIN_OPERATIONS[action], loginVersion: LOGIN_VERSION, binding, ...extra });
+    const response = await requestPi({ op: LOGIN_OPERATIONS[action], loginVersion: LOGIN_VERSION, binding, ...extra }, options);
     requireLoginVersion(response?.loginVersion, binding.id);
     if (response.storeAccountId !== binding.id || !Number.isSafeInteger(response.generation) || response.generation < 0 ||
         !LOGIN_OUTCOMES.has(response.outcome) || typeof response.connected !== 'boolean' ||
@@ -81,11 +81,11 @@ export function createSentinelShufersal({ db, requestPi, now = Date.now }) {
     });
   }
 
-  async function status(userId) {
+  async function status(userId, options) {
     const row = account(userId, undefined, false);
     if (!row) return { outcome: 'disconnected', connected: false };
     try {
-      const result = row.disconnect_pending ? await askPi('disconnect', row, { generation: row.generation }) : await askPi('status', row);
+      const result = row.disconnect_pending ? await askPi('disconnect', row, { generation: row.generation }, options) : await askPi('status', row, {}, options);
       if (row.disconnect_pending && (result.generation !== row.generation || result.outcome !== 'disconnected' || result.connected)) {
         return { storeAccountId: row.store_account_id, outcome: 'disconnect_pending', connected: false };
       }

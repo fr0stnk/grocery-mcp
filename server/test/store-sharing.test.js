@@ -25,7 +25,7 @@ const parsed = response => JSON.parse(response.content[0].text);
 const cookie = (response, name) => response.headers.getSetCookie().find(value => value.startsWith(name + '='))?.split(';', 1)[0];
 const tokenIn = (html, action) => html.match(new RegExp(`action="/account/${action}">\\s*<input type="hidden" name="csrf" value="([^"]+)"`))?.[1];
 const hidden = (html, field) => html.match(new RegExp(`name="${field}" value="([^"]+)"`))?.[1];
-const card = (html, id) => html.split('<article class="store">').find(section => section.split('</article>', 1)[0].includes(`<code>${id}</code>`))?.split('</article>', 1)[0];
+const card = (html, id) => html.split('<div class="account-entry" data-account-id="').find(entry => entry.startsWith(`${id}"`))?.split('</article>', 1)[0];
 
 test('owners share one Shufersal cart and revocation stops an already opened MCP client', async t => {
   const stand = await personalAccountStand({ provision: context => {
@@ -74,7 +74,7 @@ test('owners share one Shufersal cart and revocation stops an already opened MCP
     const response = await post(SHUFERSAL_CREDENTIALS, session, { store_account_id: id, attempt: hidden(html, 'attempt'),
       username: fixture.username(retailAccount), password: fixture.password(retailAccount) });
     assert.equal(response.status, 303);
-    assert.match(await page(session), />Connected<\/span>/);
+    assert.match(await page(session), /data-status-code="ACCOUNT_EXPIRING">Expires soon<\/span>/);
     return id;
   }
   const isolated = id => {
@@ -161,7 +161,13 @@ test('owners share one Shufersal cart and revocation stops an already opened MCP
   assert.equal((await send(oBrowser, shareForm, { ...sGrant, role: 'owner' })).status, 400);
   assert.equal((await send(oBrowser, shareForm, { ...sGrant, recipient_email: 'not-an-email' })).status, 400);
   assert.equal((await send(oBrowser, shareForm, { ...sGrant, recipient_email: personas.first[1] })).status, 403);
-  assert.equal((await send(oBrowser, shareForm, { ...sGrant, recipient_email: 'later@example.test' })).status, 409);
+  const unavailableRecipient = await send(oBrowser, shareForm, { ...sGrant, recipient_email: 'later@example.test' });
+  assert.equal(unavailableRecipient.status, 409);
+  assert.match(await unavailableRecipient.text(), /Store accounts<\/h2>\s*<p class="flash err" role="alert">The recipient needs an active Grocery profile/);
+  db.prepare("UPDATE store_accounts SET status='expired' WHERE id=?").run(A);
+  const reconnect = await form(oBrowser, shareForm, sGrant, oCsrf);
+  assert.equal(reconnect.status, 409);
+  assert.match(await reconnect.text(), /Store accounts<\/h2>\s*<p class="flash err" role="alert">Reconnect this store account before sharing it\./);
   const disable = db.prepare('UPDATE users SET disabled_at=? WHERE id=?');
   disable.run('fixture', viewer.userId);
   assert.equal((await send(oBrowser, shareForm, vGrant)).status, 409);
