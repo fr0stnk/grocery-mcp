@@ -14,7 +14,7 @@ import { createPeerClient, readPeerConfig } from '../peer.js';
 import { createSentinelShufersal } from '../sentinel-shufersal.js';
 import { personalShufersalEnabled } from '../shufersal-login-contract.js';
 import { accountDetailPath, accountIdFromPath, accountStatusView, readAccountStatus, SHUFERSAL_CONNECT_PATH } from '../store-account-status.js';
-import { validAccountId } from '../store-routing-contract.js';
+import { routeError, validAccountId } from '../store-routing-contract.js';
 import { ACCOUNT_HEADERS, readForm } from './account.js';
 import { ACCOUNT_SESSION_COOKIE as SESSION_COOKIE, readBrowserCookie } from './browser-cookies.js';
 import { ACCOUNT_CALLBACK, createBrowserOidc, httpsUrl } from './browser-oidc.js';
@@ -28,6 +28,7 @@ const LOGIN_COOKIE = '__Host-grocery_login';
 const ENROLLMENT_LOGIN_COOKIE = '__Host-grocery_enrollment_login';
 const LOGIN_AGE = 600;
 const SESSION_AGE = 28_800;
+const OVERVIEW_STATUS_TIMEOUT_MS = 2000;
 const REGISTRATION_COOKIE = '__Host-grocery_registration';
 const REGISTRATION_PATH = REGISTRATION_PREFIX;
 const STORE_ACTIONS = {
@@ -92,11 +93,38 @@ function personalAccountHandler({ origin, db, vault, oidc, identities, shufersal
     selections.list(id).some(row => row.store === 'shufersal');
 
   async function view(person, session, flash, status) {
+    const actor = sessions.get(session);
     const profile = createProfileStore(db, vault, person.id, { keepEmail: true });
-    const connection = shufersal ? status ?? await shufersal.status(person.id).catch(() => ({ outcome: 'unavailable', connected: false })) : null;
+    const grants = storeAccess ? storeAccountsFor(db, person.id) : [];
+    // The overview reads Pi session metadata. The connection page still performs the live retailer check.
+    const requestOverview = (message) => requestPi(message, { timeoutMs: OVERVIEW_STATUS_TIMEOUT_MS });
+    const [connection, snapshots] = await Promise.all([
+      shufersal ? status ?? shufersal.status(person.id, { timeoutMs: OVERVIEW_STATUS_TIMEOUT_MS })
+        .catch(() => ({ outcome: 'unavailable', connected: false })) : null,
+      Promise.all(grants.map(async account => [account.id,
+        account.status === 'disconnected' ? { condition: 'missing' } : requestPi ?
+          await readAccountStatus(requestOverview, account, { userId: person.id, role: 'viewer', readOnly: true }, false) : { condition: 'unavailable' },
+      ])),
+    ]);
+    const metadata = new Map(snapshots);
+    if (!actor || sessions.get(session) !== actor) throw routeError('FORBIDDEN');
+    identities.requireUser(actor);
     const access = storeAccess?.view(person.id);
+    const current = new Map((storeAccess ? storeAccountsFor(db, person.id) : []).map(account => [account.id, account]));
     const ramiUnavailable = shufersal && !access.accounts.some(row => row.store === 'rami-levy') && !access.revoked.includes('rami-levy');
-    return renderPage({ ...profile.read(), personal: { signInEmail: person.verifiedEmail, shufersal: connection, ramiUnavailable, storeAccess: access }, vaultReady: true,
+    for (const account of access?.accounts ?? []) {
+      const row = current.get(account.id);
+      const snapshot = metadata.get(account.id) ?? (connection?.storeAccountId === account.id && connection.outcome === 'connected' ?
+        { condition: connection.connected ? 'connected' : 'missing', expiresAt: connection.expiresAt } : { condition: 'unavailable' });
+      account.status = accountStatusView(row, snapshot,
+        { owner: account.managesAccess, now: statusNow() });
+    }
+    let details;
+    try { details = profile.read(); } catch (error) {
+      if (error.code !== 'STORAGE_ERROR') throw error;
+      details = { profileUnavailable: true };
+    }
+    return renderPage({ ...details, personal: { signInEmail: person.verifiedEmail, shufersal: connection, ramiUnavailable, storeAccess: access }, vaultReady: true,
       csrf: action => csrfToken(session, action), flash });
   }
 
@@ -324,14 +352,14 @@ function personalAccountHandler({ origin, db, vault, oidc, identities, shufersal
           if (action === 'select-store-account') storeAccess.choose(person.id, id);
           else if (action === 'grant-store-access') storeAccess.grant(person.id, id, email, role);
           else storeAccess.revoke(person.id, id, recipient);
-          const message = { 'select-store-account': 'Store account selected for MCP.', 'grant-store-access': 'Store access saved.',
+          const message = { 'select-store-account': 'Default store account saved.', 'grant-store-access': 'Store access saved.',
             'revoke-store-access': 'Store access revoked.' }[action];
-          return page(200, await view(person, session, { ok: true, message }));
+          return page(200, await view(person, session, { ok: true, message, area: 'store' }));
         } catch (error) {
           if (error.code === 'FORBIDDEN') return send(403, 'You do not have permission for this store account.');
-          if (error.code === 'RECIPIENT_UNAVAILABLE') return page(409, await view(person, session, { ok: false, message: error.message }));
+          if (error.code === 'RECIPIENT_UNAVAILABLE') return page(409, await view(person, session, { ok: false, message: error.message, area: 'store' }));
           if (error.code === 'ACCOUNT_RECONNECT_REQUIRED') {
-            return page(409, await view(person, session, { ok: false, message: 'Reconnect this store account before sharing it.' }));
+            return page(409, await view(person, session, { ok: false, message: 'Reconnect this store account before sharing it.', area: 'store' }));
           }
           if (error.code === 'INVALID_ARGUMENT') return send(400, 'Check the account, recipient and role.');
           throw error;
@@ -362,10 +390,10 @@ function personalAccountHandler({ origin, db, vault, oidc, identities, shufersal
           else profile.saveAddress(fields);
           return person;
         });
-        return page(200, await view(person, session, { ok: true, message: action === 'profile' ? 'Profile saved.' : 'Address saved.' }));
+        return page(200, await view(person, session, { ok: true, area: action, message: action === 'profile' ? 'Profile saved.' : 'Address saved.' }));
       } catch (error) {
         if (error.code !== 'INVALID_ARGUMENT') throw error;
-        return page(400, await view(identities.requireUser(user), session, { ok: false, message: error.message }));
+        return page(400, await view(identities.requireUser(user), session, { ok: false, area: action, message: error.message }));
       }
     } catch (error) {
       if (error.code === 'FORBIDDEN') {

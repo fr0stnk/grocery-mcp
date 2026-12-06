@@ -49,12 +49,16 @@ function browser(stand) {
     assert.ok(solution);
     return Buffer.from(JSON.stringify({ challenge: parameters, solution })).toString('base64');
   }
-  async function post(url, body, cookie, headers) {
-    if (url !== root) return rawPost(url, body, cookie, headers);
+  async function prepareRegistration(body, cookie, headers) {
     const fixtureHeaders = { 'x-fixture-ip': `198.51.100.${++browserCount}`, ...headers };
     const form = new URLSearchParams(body);
     form.set('altcha', await challenge(fixtureHeaders));
-    return rawPost(url, form, cookie, fixtureHeaders);
+    return () => rawPost(root, form, cookie, fixtureHeaders);
+  }
+  async function post(url, body, cookie, headers) {
+    if (url !== root) return rawPost(url, body, cookie, headers);
+    const submit = await prepareRegistration(body, cookie, headers);
+    return submit();
   }
   async function begin(who, variant, enrollment, handoff) {
     const started = handoff ?? (enrollment ? await request(root + '/continue', enrollment) : await request('/account/login'));
@@ -73,7 +77,7 @@ function browser(stand) {
     return { complete: (cookie = enrollment) => request(target, [login, cookie].filter(Boolean).join('; ')) };
   }
 
-  return { request, post, rawPost, challenge, begin };
+  return { request, post, rawPost, challenge, begin, prepareRegistration };
 }
 
 async function waitForMail(stand, count) {
@@ -248,7 +252,7 @@ test('expired or interrupted registration retries reuse its own provider identit
   const stand = await personalAccountStand({ now: () => time, registration: true });
   t.after(() => stand.close());
   const { db, env, registration: { users, enrollment } } = stand;
-  const { request, post, begin } = browser(stand);
+  const { request, post, begin, prepareRegistration } = browser(stand);
   await assert.rejects(() => startPersonalAccount({ ...env, GROCERY_STORE_ACCOUNT_ROUTING: '0' }), /requires scoped store account routing/);
   await assert.rejects(() => startPersonalAccount({ ...env, GROCERY_REGISTRATION_HASH_KEY: '' }), /32-byte hash key/);
   const address = 'interrupted@example.test';
@@ -289,7 +293,12 @@ test('expired or interrupted registration retries reuse its own provider identit
   time += 15 * 60_000;
   assert.equal((await post(root + '/confirm', { code: emailCode(failedMail) })).status, 403);
   enrollment.failMail = false;
-  const requests = await Promise.all(Array.from({ length: 32 }, (_, i) => post(root, { email: `rate-${i}@example.test` })));
+  // Prepare proofs serially so the mail quota test can submit all requests concurrently.
+  const submissions = [];
+  for (let i = 0; i < 32; i++) {
+    submissions.push(await prepareRegistration({ email: `rate-${i}@example.test` }));
+  }
+  const requests = await Promise.all(submissions.map(submit => submit()));
   assert.ok(requests.every(response => response.status === 202));
   await waitForMail(stand, 30);
   assert.equal(db.prepare('SELECT count(*) AS n FROM registration_mail_attempts').get().n, 30);

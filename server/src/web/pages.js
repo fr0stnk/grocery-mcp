@@ -1,4 +1,5 @@
 import { accountDetailPath, firstConnectionStatus, STATUS as ACCOUNT_STATUS } from '../store-account-status.js';
+import { personalAccountStyles } from './personal-account-styles.js';
 
 const esc = (v) =>
   String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -17,8 +18,8 @@ const field = (name, label, value, { type = 'text', required = false, autocomple
   <label class="field${wide ? ' wide' : ''}"><span>${esc(label)}${required ? '' : ' <em>optional</em>'}</span>
     <input id="${name}" name="${name}" type="${type}" value="${esc(value)}"${required ? ' required' : ''} autocomplete="${autocomplete}" dir="${dir ?? 'auto'}"></label>`;
 
-const form = (action, csrf, body, button) => `
-  <form method="post" action="/account/${action}">
+const form = (action, csrf, body, button, className = '') => `
+  <form${className ? ` class="${className}"` : ''} method="post" action="/account/${action}">
     <input type="hidden" name="csrf" value="${esc(csrf(action))}">
     ${body}
     <div class="actions"><button type="submit">${esc(button)}</button></div>
@@ -51,7 +52,7 @@ function storeCard(a, csrf) {
   </article>`;
 }
 
-function accountPage(content) {
+function accountPage(content, styles = '') {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Grocery account</title>
 <style>
@@ -75,7 +76,7 @@ input:focus,select:focus,textarea:focus,button:focus,summary:focus{outline:2px s
 .error-text{color:var(--bad);margin:0}.steps{margin:.5rem 0;padding-left:1.2rem;color:var(--muted);font-size:.9rem}summary{cursor:pointer;font-weight:600}
 code{font-family:ui-monospace,Menlo,monospace;font-size:.85em;background:var(--neutral-bg);padding:.05em .3em;border-radius:4px}
 .stores{display:grid;gap:.75rem}
-</style></head><body><main>
+${styles}</style></head><body><main>
 ${content}
 </main></body></html>`;
 }
@@ -98,15 +99,13 @@ const shufersalNotices = {
   unavailable: 'Store sign-in is unavailable for this account.',
 };
 
-function personalShufersal(connection, csrf) {
+function personalShufersalControls(connection, csrf, healthy = false) {
   const { storeAccountId, connected, outcome, expiresAt } = connection;
   const hidden = storeAccountId ? `<input type="hidden" name="store_account_id" value="${esc(storeAccountId)}">` : '';
-  return `<section class="store"><header><h2>Shufersal</h2><span class="pill ${connected ? 'good' : 'neutral'}">${connected ? 'Connected' : 'Not connected'}</span></header>
-${expiresAt ? `<p class="meta">Login valid until ${esc(expiresAt.slice(0, 10))}</p>` : ''}
-${shufersalNotices[outcome] ? `<p class="hint" role="status">${esc(shufersalNotices[outcome])}</p>` : ''}
-${outcome === 'unavailable' ? '' : form('connect-shufersal', csrf, hidden, connected ? 'Log in again' : 'Connect Shufersal')}
-${storeAccountId && (connected || expiresAt || ['pending', 'running', 'unknown', 'disconnect_pending'].includes(outcome)) ?
-    form('disconnect-shufersal', csrf, hidden, 'Disconnect Shufersal') : ''}</section>`;
+  const canDisconnect = storeAccountId && (connected || expiresAt || ['pending', 'running', 'unknown', 'disconnect_pending'].includes(outcome));
+  return `${shufersalNotices[outcome] ? `<p class="hint" role="status">${esc(shufersalNotices[outcome])}</p>` : ''}
+<div class="store-controls">${outcome === 'unavailable' ? '' : form('connect-shufersal', csrf, hidden, connected ? 'Log in again' : 'Connect Shufersal', healthy ? 'secondary' : '')}
+${canDisconnect ? form('disconnect-shufersal', csrf, hidden, 'Disconnect Shufersal', 'secondary') : ''}</div>`;
 }
 
 export function renderShufersalConnect(csrf) {
@@ -145,53 +144,99 @@ ${descriptions[action] ? `<p class="hint">${esc(descriptions[action])}</p>` : ''
 ${action === 'retry' ? `<p><a href="${esc(accountDetailPath(id))}">Check again</a></p>` : ''}${connect}</section>`);
 }
 
-function personalStoreCard(account, csrf) {
-  const { id, store, label, role, selected, managesAccess, canShare, members } = account;
-  const hidden = `<input type="hidden" name="store_account_id" value="${esc(id)}">`;
-  const grant = canShare ? form('grant-store-access', csrf, `${hidden}<div class="grid">
-<label class="field"><span>Recipient’s Grocery sign-in email</span><input type="email" name="recipient_email" maxlength="120" required></label>
-<label class="field"><span>Role</span><select name="role" required><option value="viewer">Viewer · read</option><option value="shopper">Shopper · read and change cart</option></select></label></div>`, 'Save access') :
-    '<p class="hint">Connect this store account before sharing it.</p>';
-  const access = managesAccess ? `<details><summary>Manage access</summary><div class="stores">
-${members.map(member => `<div><p>${esc(member.email || 'Grocery profile')} · ${esc(member.role)}</p>
-${form('revoke-store-access', csrf, `${hidden}<input type="hidden" name="recipient_user_id" value="${esc(member.userId)}">`, 'Revoke access')}</div>`).join('')}
-${grant}</div></details>` : '';
-  return `<article class="store"><header><h3>${esc(STORE_NAMES[store])}</h3><span class="pill neutral">${esc(role)}</span></header>
-${label ? `<p class="meta">${esc(label)}</p>` : ''}<code>${esc(id)}</code>
-<a href="${esc(accountDetailPath(id))}">View connection</a>
-${selected ? '<p class="meta">Selected for MCP</p>' : form('select-store-account', csrf, hidden, 'Select for MCP')}${access}</article>`;
+function statusPill(status) {
+  const labels = {
+    [ACCOUNT_STATUS.connected]: status.loggedIn === true ? ['Connected', 'good'] : ['Saved connection', 'neutral'],
+    [ACCOUNT_STATUS.expiring]: ['Expires soon', 'warn'],
+    [ACCOUNT_STATUS.reconnect]: status.reason === 'missing' ? ['Not connected', 'neutral'] :
+      status.reason === 'expired' ? ['Expired', 'bad'] : ['Sign-in required', 'bad'],
+    [ACCOUNT_STATUS.unavailable]: ['Status unavailable', 'warn'],
+  };
+  const [label, tone] = labels[status.code];
+  return `<span class="pill ${tone}" data-status-code="${esc(status.code)}">${label}</span>`;
 }
 
-function personalStores({ accounts, revoked }, csrf) {
-  if (!accounts.length && !revoked.length) return '';
-  return `<section><h2>Store accounts</h2><div class="stores">
-${revoked.map(store => `<p class="hint" role="status">Access to the selected ${esc(STORE_NAMES[store])} account ended. Select an available account to continue.</p>`).join('')}
-${accounts.map(account => personalStoreCard(account, csrf)).join('')}</div></section>`;
+function personalStoreCard(account, csrf, connection, showLabel) {
+  const { id, label, role, selected, managesAccess, canShare, members, status } = account;
+  const hidden = `<input type="hidden" name="store_account_id" value="${esc(id)}">`;
+  const grant = canShare ? form('grant-store-access', csrf, `${hidden}<div class="grid">
+<label class="field wide"><span>Recipient’s Grocery sign-in email</span><input type="email" name="recipient_email" maxlength="120" required></label>
+<label class="field wide"><span>Role</span><select name="role" required><option value="viewer">Viewer · read</option><option value="shopper">Shopper · read and change cart</option></select></label></div>`, 'Save access') :
+    '<p class="hint">Connect this store account before sharing it.</p>';
+  const access = managesAccess ? `<details><summary>Manage access</summary><div class="stores">
+${members.map(member => `<div class="member"><p><bdi>${esc(member.email || 'Grocery profile')}</bdi> · ${esc(member.role)}</p>
+${form('revoke-store-access', csrf, `${hidden}<input type="hidden" name="recipient_user_id" value="${esc(member.userId)}">`, 'Revoke access', 'secondary')}</div>`).join('')}
+${grant}</div></details>` : '';
+  const guidance = status.action?.type === 'contact_owner' ? 'Ask the store account owner to sign in again.' : status.message;
+  return `<div class="account-entry" data-account-id="${esc(id)}">
+${showLabel ? `<h4 dir="auto">${esc(label || id)}</h4>` : ''}
+<div class="entry-meta">${statusPill(status)}<span>Your role <b>${esc(role)}</b></span>${selected ? '<b>Default for Grocery</b>' : ''}</div>
+${status.code === ACCOUNT_STATUS.connected ? '' : `<p class="hint">${esc(guidance)}</p>`}
+${status.expiresAt ? `<p class="meta">Login expiry <time datetime="${esc(status.expiresAt)}">${esc(status.expiresAt.slice(0, 10))}</time></p>` : ''}
+<a class="account-detail-link" href="${esc(accountDetailPath(id))}">View connection</a>
+${selected ? '' : form('select-store-account', csrf, hidden, 'Use by default', 'secondary')}${connection ? personalShufersalControls(connection, csrf, status.code === ACCOUNT_STATUS.connected) : ''}${access}</div>`;
 }
+
+function personalStores(personal, csrf, flash) {
+  const { accounts, revoked } = personal.storeAccess ?? { accounts: [], revoked: [] };
+  const { shufersal } = personal;
+  return `<section class="account-section" aria-labelledby="stores-title"><h2 id="stores-title" class="section-title">Store accounts</h2>
+${flashMessage(flash)}${accounts.length ? '' : '<p class="section-intro">You don’t have access to any store accounts yet.</p>'}
+<div class="store-grid">${Object.entries(STORE_NAMES).map(([store, name]) => {
+    const group = accounts.filter(account => account.store === store);
+    const connection = store === 'shufersal' ? shufersal : null;
+    const listed = group.some(account => account.id === connection?.storeAccountId);
+    const separateConnection = connection && !listed;
+    const unavailable = connection?.outcome === 'unavailable';
+    const notice = revoked.includes(store) ? `<p class="hint" role="status">Access to the selected ${name} account ended.${group.length ? ' Select an available account to continue.' : ''}</p>` : '';
+    const empty = !group.length ? `<p><span class="pill ${unavailable ? 'warn' : 'neutral'}">${unavailable ? 'Status unavailable' : 'Not connected'}</span></p>${!separateConnection ?
+      `<p class="hint">${store === 'rami-levy' && personal.ramiUnavailable ? esc(firstConnectionStatus(store).message) : 'Ask a store account owner to share access.'}</p>` : ''}` : '';
+    return `<article class="store-group"><h3>${name}</h3>${notice}${empty}${group.map(account => personalStoreCard(account, csrf,
+      account.managesAccess && connection?.storeAccountId === account.id ? connection : null, Boolean(account.label) || group.length > 1)).join('')}
+${separateConnection ? `${group.length && !connection.storeAccountId && !unavailable ? '<p class="hint">Connect your own Shufersal account.</p>' : ''}${personalShufersalControls(connection, csrf)}` : ''}</article>`;
+  }).join('')}</div></section>`;
+}
+
+const flashMessage = flash => flash ? `<p class="flash ${flash.ok ? 'ok' : 'err'}" role="${flash.ok ? 'status' : 'alert'}">${esc(flash.message)}</p>` : '';
+
+function profileForm(profile, csrf, { personal = false, flash } = {}) {
+  return `<section${personal ? ' class="form-panel"' : ''}><h2>Profile</h2>${flashMessage(flash)}${form('profile', csrf, `<div class="grid">
+  ${field('firstName', 'First name', profile.firstName, { required: true, autocomplete: 'given-name' })}
+  ${field('lastName', 'Last name', profile.lastName, { required: true, autocomplete: 'family-name' })}
+  ${personal ? '' : field('email', 'Email', profile.email, { type: 'email', required: true, autocomplete: 'email' })}
+  ${field('phone', 'Phone', profile.phone, { type: 'tel', required: true, autocomplete: 'tel', dir: 'ltr', wide: personal })}</div>`, 'Save profile')}</section>`;
+}
+
+function addressForm(a, csrf, { personal = false, flash } = {}) {
+  const location = `${field('city', 'City', a.city, { required: true, autocomplete: 'address-level2' })}
+${field('street', 'Street', a.street, { required: true, autocomplete: 'address-line1' })}
+${field('houseNumber', 'House number', a.houseNumber, { required: true })}
+${field('apartment', 'Apartment', a.apartment, { required: true })}`;
+  const details = `${field('floor', 'Floor', a.floor)}
+${field('entrance', 'Entrance', a.entrance)}
+${field('notes', 'Notes for the courier', a.notes, { wide: true })}`;
+  return `<section${personal ? ' class="form-panel"' : ''}><h2>Delivery address</h2>
+<p class="meta">Used to work out delivery fees and minimum orders.${personal ? '' : ' Street and city may be in Hebrew.'}</p>${flashMessage(flash)}${form('address', csrf, personal ?
+    `<fieldset><legend>Location</legend><div class="grid">${location}</div></fieldset>
+<fieldset class="sub-fields"><legend>Delivery details</legend><div class="grid">${details}</div></fieldset>` :
+    `<div class="grid">${location}${details}</div>`, 'Save address')}</section>`;
+}
+
+const unavailableProfile = '<section><h2>Profile and delivery address</h2><p>These details are temporarily unavailable.</p></section>';
 
 export function renderPage({ profile, address, accounts, csrf, flash, vaultReady, profileUnavailable = false, personal = null }) {
   const a = address ?? {};
-  return accountPage(`<header><h1>Grocery account</h1><p class="lede">${personal
-    ? 'Manage your profile and delivery address.'
-    : 'Your details, delivery address and store logins for Grocery MCP. Phone numbers, address details and store logins are encrypted.'}</p>
-${personal ? form('logout', csrf, '', 'Sign out') : ''}</header>
-${flash ? `<p class="flash ${flash.ok ? 'ok' : 'err'}" role="status">${esc(flash.message)}</p>` : ''}
-${vaultReady ? '' : '<p class="flash err">The server has no master key (GROCERY_MASTER_KEY), so the phone, address and logins cannot be saved yet.</p>'}
-${personal ? `${personal.shufersal ? personalShufersal(personal.shufersal, csrf) : ''}${personal.ramiUnavailable ?
-    `<section class="store"><header><h2>Rami Levy</h2></header><p role="status">${esc(firstConnectionStatus('rami-levy').message)}</p></section>` : ''}${
-    personal.storeAccess ? personalStores(personal.storeAccess, csrf) : ''}` :
-    `<section><h2>Store logins</h2><div class="stores">${accounts.map((acc) => storeCard(acc, csrf)).join('') || '<p class="meta">No stores are configured on this server.</p>'}</div></section>`}
-${profileUnavailable ? '<section><h2>Profile and delivery address</h2><p>These details are temporarily unavailable.</p></section>' : `<section><h2>Profile</h2>${form('profile', csrf, `<div class="grid">
-  ${field('firstName', 'First name', profile.firstName, { required: true, autocomplete: 'given-name' })}
-  ${field('lastName', 'Last name', profile.lastName, { required: true, autocomplete: 'family-name' })}
-  ${personal ? `<p class="field"><span>Sign-in email</span><strong>${esc(personal.signInEmail || 'Unavailable')}</strong></p>` : field('email', 'Email', profile.email, { type: 'email', required: true, autocomplete: 'email' })}
-  ${field('phone', 'Phone', profile.phone, { type: 'tel', required: true, autocomplete: 'tel', dir: 'ltr' })}</div>`, 'Save profile')}</section>
-<section><h2>Delivery address</h2><p class="meta">Used to work out delivery fees and minimum orders. Street and city may be in Hebrew.</p>${form('address', csrf, `<div class="grid">
-  ${field('city', 'City', a.city, { required: true, autocomplete: 'address-level2' })}
-  ${field('street', 'Street', a.street, { required: true, autocomplete: 'address-line1' })}
-  ${field('houseNumber', 'House number', a.houseNumber, { required: true })}
-  ${field('apartment', 'Apartment', a.apartment, { required: true })}
-  ${field('floor', 'Floor', a.floor)}
-  ${field('entrance', 'Entrance', a.entrance)}
-  ${field('notes', 'Notes for the courier', a.notes, { wide: true })}</div>`, 'Save address')}</section>`}`);
+  const vaultNotice = vaultReady ? '' : '<p class="flash err">The server has no master key (GROCERY_MASTER_KEY), so the phone, address and logins cannot be saved yet.</p>';
+  if (personal) {
+    return accountPage(`<header class="account-heading"><span class="brand">Grocery</span><h1>Grocery account</h1>
+${form('logout', csrf, '', 'Sign out', 'sign-out secondary')}
+<dl class="sign-in-email"><dt>Sign-in email</dt><dd><bdi dir="ltr">${esc(personal.signInEmail || 'Unavailable')}</bdi></dd></dl></header>
+${vaultNotice}${flash && !flash.area ? flashMessage(flash) : ''}${personalStores(personal, csrf, flash?.area === 'store' ? flash : undefined)}
+${profileUnavailable ? `<div class="account-forms">${flash?.area === 'profile' || flash?.area === 'address' ? flashMessage(flash) : ''}${unavailableProfile}</div>` : `<div class="account-forms">${profileForm(profile, csrf, { personal: true, flash: flash?.area === 'profile' ? flash : undefined })}
+${addressForm(a, csrf, { personal: true, flash: flash?.area === 'address' ? flash : undefined })}</div>`}`, personalAccountStyles);
+  }
+  return accountPage(`<header><h1>Grocery account</h1><p class="lede">Your details, delivery address and store logins for Grocery MCP. Phone numbers, address details and store logins are encrypted.</p></header>
+${flashMessage(flash)}${vaultNotice}
+<section><h2>Store logins</h2><div class="stores">${accounts.map(acc => storeCard(acc, csrf)).join('') || '<p class="meta">No stores are configured on this server.</p>'}</div></section>
+${profileUnavailable ? unavailableProfile : `${profileForm(profile, csrf)}${addressForm(a, csrf)}`}`);
 }

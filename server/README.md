@@ -325,6 +325,8 @@ First sign-in creates one Grocery profile on Sentinel with zero store grants. Re
 
 Users edit their own name, phone and delivery address. The verified sign-in email is read-only. Profile and address edits use the existing encryption for phone and address details. Each write checks its origin and a form token tied to the current session. Login cookies last 10 minutes and session cookies last 8 hours. Both are `HttpOnly`, `Secure`, and `SameSite=Lax`. A service restart requires a fresh browser sign-in. User IDs and profiles persist in SQLite.
 
+The signed-in personal account shows each granted store account’s connection status, role and default selection before the profile and delivery forms. The overview reads Pi session metadata in parallel with a short timeout. Saved connection means a login is configured. Open its connection detail page for a live check. Empty and unavailable states have separate messages. The sign-in email is read-only, and the account layout supports narrow screens and the browser’s light or dark preference.
+
 ### Personal account stand
 
 From `server/` with Node.js and OpenSSL installed, run the standalone HTTPS fixture or its automated acceptance scenario.
@@ -358,6 +360,8 @@ Run the isolated acceptance from `server/`. It requires Node.js and OpenSSL and 
 ```bash
 node --test test/public-registration.test.js
 ```
+
+The shared mail limit test solves each ALTCHA challenge in turn, then submits 32 registration requests concurrently.
 
 Enrollment maintenance clears expired email and code data. It attempts reconciliation 20 hours after the first confirmed enrollment expires and reports unresolved attempts after 24 hours. New email requests and confirmations keep that deadline. An existing Grocery identity protects its Pocket ID account and store grants. The private provisioner asks the compatible SQLite-backed issuer to verify the account and absence of passkeys in the same write transaction as deletion. It keeps records with conflicting evidence or unavailable dependencies for another attempt. The maintenance service has SQLite access and a private Unix socket, with the Pocket ID administrator key confined to the provisioner.
 
