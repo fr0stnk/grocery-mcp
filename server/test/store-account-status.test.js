@@ -71,7 +71,7 @@ test('connection status follows the exact selection, Pi clock, session and brows
     const saved = await post(SHUFERSAL_CREDENTIALS, session, { store_account_id: id, attempt: hidden(html, 'attempt'),
       username: fixture.username(retailAccount), password: fixture.password(retailAccount) });
     assert.equal(saved.status, 303);
-    assert.match(await page(session), />Connected<\/span>/);
+    assert.match(await page(session), /data-status-code="ACCOUNT_EXPIRING">Expires soon<\/span>/);
     return id;
   }
   const verifier = createTokenVerifier({ issuer: stand.issuer, audience: 'grocery-mcp-fixture',
@@ -104,8 +104,8 @@ test('connection status follows the exact selection, Pi clock, session and brows
   const { client: O, identity: first } = await mcp('first');
   const { client: S, identity: shopper } = await mcp('second');
   const initialPage = await page(oBrowser);
-  assert.match(initialPage, /<h2>Shufersal<\/h2>/);
-  assert.match(initialPage, /<h2>Rami Levy<\/h2>/);
+  assert.match(initialPage, /<h3>Shufersal<\/h3>/);
+  assert.match(initialPage, /<h3>Rami Levy<\/h3>/);
   assert.match(initialPage, /Rami Levy self-service connection is unavailable/);
   assert.doesNotMatch(initialPage, /(?:href|action)="[^"\s]*connect[^"\s]*rami/);
   assert.deepEqual(await call(O, 'list_store_accounts'), { accounts: [], selections: [] });
@@ -184,6 +184,9 @@ test('connection status follows the exact selection, Pi clock, session and brows
   const both = await status(O);
   assert.deepEqual(Object.values(both.stores).map(status => status.code), [STATUS.connected, STATUS.connected]);
   assert.deepEqual(both.warnings, []);
+  const savedConnections = await page(oBrowser);
+  assert.match(savedConnections, /data-status-code="ACCOUNT_CONNECTED">Saved connection<\/span>/);
+  assert.doesNotMatch(savedConnections, /data-status-code="ACCOUNT_CONNECTED">Connected<\/span>/);
   fixture.statusMode('A', 'reset');
   const partial = await status(O);
   assert.equal(partial.stores[store].code, STATUS.unavailable);
@@ -243,6 +246,7 @@ test('connection status follows the exact selection, Pi clock, session and brows
     assert.equal(value.action.type, 'reconnect');
     assert.equal(value.reason, offset >= 0 ? 'expired' : undefined);
     assert.equal(fixture.probes('A') - before, offset >= 0 ? 0 : 1);
+    if (offset >= 0) assert.match(await page(freshBrowser), /data-status-code="ACCOUNT_RECONNECT_REQUIRED">Expired<\/span>/);
     proof.expiry.push({ offset, checkedAt: answer.checkedAt, status: expected });
   }
 
@@ -259,6 +263,7 @@ test('connection status follows the exact selection, Pi clock, session and brows
     proof.cases[mode] = STATUS.unavailable;
   }
   await stage.setPeerOnline(false);
+  assert.match(await page(freshBrowser), /data-status-code="ACCOUNT_STATUS_UNAVAILABLE">Status unavailable<\/span>/);
   assert.equal((await status(O, A)).stores[store].code, STATUS.unavailable);
   const implicit = await status(family);
   assert.equal(implicit.stores[store].code, STATUS.unavailable);

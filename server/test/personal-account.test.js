@@ -127,7 +127,9 @@ test('personal account acceptance with an HTTPS OIDC issuer and separate Sentine
 
     const htmlA = await (await request('/account', first)).text();
     const htmlB = await (await request('/account', second)).text();
-    assert.match(htmlA, /Sign-in email[\s\S]*one@example\.test/);
+    assert.match(htmlA, /Sign-in email<\/dt><dd><bdi dir="ltr">one@example\.test<\/bdi>/);
+    assert.match(htmlA, /You don’t have access to any store accounts yet\./);
+    assert.match(htmlA, /<h2[^>]*>Store accounts<\/h2>[\s\S]*<h2>Profile<\/h2>[\s\S]*<h2>Delivery address<\/h2>/);
     assert.doesNotMatch(htmlA, /name="email"|name="user_id"|Store logins|two@example\.test/);
     const form = { firstName: '<i>First private</i>', lastName: 'Fixture', phone: '050-123-4567', csrf: csrf(htmlA, 'profile') };
     assert.ok(form.csrf);
@@ -142,7 +144,7 @@ test('personal account acceptance with an HTTPS OIDC issuer and separate Sentine
     assert.equal(firstNames.get(secondId).first_name, null);
     const invalid = await post('profile', first, { ...form, phone: 'invalid' });
     assert.equal(invalid.status, 400);
-    assert.match(await invalid.text(), /does not look like an Israeli number/);
+    assert.match(await invalid.text(), /<h2>Profile<\/h2>\s*<p class="flash err" role="alert">the phone number does not look like an Israeli number/);
 
     const saved = await post('profile', first, form);
     assert.equal(saved.status, 200);
@@ -153,6 +155,15 @@ test('personal account acceptance with an HTTPS OIDC issuer and separate Sentine
     assert.equal((await post('address', first, address)).status, 200);
     assert.equal((await post('address', first, { ...address, user_id: secondId })).status, 400);
     assert.equal(db.prepare('SELECT user_id FROM addresses').get().user_id, firstId);
+    const envelope = db.prepare('SELECT phone_enc FROM users WHERE id=?').get(firstId).phone_enc;
+    db.prepare('UPDATE users SET phone_enc=? WHERE id=?').run('invalid-fixture-envelope', firstId);
+    try {
+      const unavailable = await request('/account', first);
+      assert.equal(unavailable.status, 200);
+      const html = await unavailable.text();
+      assert.match(html, /Store accounts[\s\S]*These details are temporarily unavailable/);
+      assert.doesNotMatch(html, /name="phone"|name="city"|invalid-fixture-envelope/);
+    } finally { db.prepare('UPDATE users SET phone_enc=? WHERE id=?').run(envelope, firstId); }
     assert.match(db.prepare('SELECT phone_enc FROM users WHERE id=?').get(firstId).phone_enc, /^gv1\./);
     assert.match(db.prepare('SELECT address_enc FROM addresses').get().address_enc, /^gv1\./);
     assert.doesNotMatch(await (await request('/account', second)).text(), /First private|Private Street|one@example\.test/);

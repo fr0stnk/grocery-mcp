@@ -144,7 +144,7 @@ test('personal Shufersal login isolates two browser accounts and fences replacem
   assert.equal(storeAccountsFor(db, A).length, 0);
 
   assert.equal((await credentials(bBrowser, bTicket, 'B')).status, 303);
-  assert.match((await page(bBrowser)).html, />Connected<\/span>/);
+  assert.match((await page(bBrowser)).html, /data-status-code="ACCOUNT_EXPIRING">Expires soon<\/span>/);
   assert.deepEqual(await cart('second', bId), bCart);
   const bBaseline = { local: state(bId), retailer: fixture.snapshots('B') };
   const active = deferredRead();
@@ -159,7 +159,7 @@ test('personal Shufersal login isolates two browser accounts and fences replacem
   assert.match((await page(aBrowser)).html, /Checking the new Shufersal login/);
   active.released.resolve();
   assert.equal((await firstSuccess).status, 303);
-  assert.match((await page(aBrowser)).html, />Connected<\/span>/);
+  assert.match((await page(aBrowser)).html, /data-status-code="ACCOUNT_EXPIRING">Expires soon<\/span>/);
   assert.deepEqual(storeAccountsFor(db, A).map(x => [x.id, x.role, x.status]), [[aId, 'owner', 'connected']]);
   assert.equal(db.prepare('SELECT store_account_id FROM store_account_selections WHERE user_id=?').get(A).store_account_id, aId);
   assert.deepEqual(await cart('first', aId), aCart);
@@ -195,7 +195,7 @@ test('personal Shufersal login isolates two browser accounts and fences replacem
   assert.equal((await permitStatus(aId, A)).connected, true);
   fixture.setup('A', 'ok');
   assert.equal((await credentials(aBrowser, await ticket(aBrowser, aId), 'A')).status, 303);
-  assert.match((await page(aBrowser)).html, />Connected<\/span>/);
+  assert.match((await page(aBrowser)).html, /data-status-code="ACCOUNT_EXPIRING">Expires soon<\/span>/);
   const replacement = state(aId).saved;
   assert.notEqual(replacement.expires_at, original.expires_at);
   assert.ok(replacement.session_enc !== original.session_enc);
