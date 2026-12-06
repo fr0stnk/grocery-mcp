@@ -22,14 +22,14 @@ export async function createBrowserOidc({ issuer, origin, clientId, secret, fetc
   const redirect = new URL(ACCOUNT_CALLBACK, origin).href;
   return {
     issuer: metadata.issuer,
-    async start({ passkey = false } = {}) {
+    async start({ passkey = false, passkeyHandoff = false } = {}) {
       const state = oidc.randomState();
       const nonce = oidc.randomNonce();
       const verifier = oidc.randomPKCECodeVerifier();
       const url = oidc.buildAuthorizationUrl(config, {
         redirect_uri: redirect, scope: 'openid email', response_type: 'code', state, nonce,
         code_challenge_method: 'S256', code_challenge: await oidc.calculatePKCECodeChallenge(verifier),
-        ...(passkey && { prompt: 'login' }),
+        ...(passkeyHandoff ? { max_age: 180 } : passkey && { prompt: 'login' }),
       });
       return { state, nonce, verifier, url };
     },
@@ -45,7 +45,8 @@ export async function createBrowserOidc({ issuer, origin, clientId, secret, fetc
       if (!email && !knowsSubject(claims.sub) && metadata.userinfo_endpoint) {
         email = emailFrom(await oidc.fetchUserInfo(config, tokens.access_token, claims.sub));
       }
-      return { subject: claims.sub, email, passkey: Array.isArray(claims.amr) && claims.amr.includes('phr') };
+      return { subject: claims.sub, email, passkey: Array.isArray(claims.amr) && claims.amr.includes('phr'),
+        authenticatedAt: claims.auth_time };
     },
   };
 }

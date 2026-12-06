@@ -270,4 +270,13 @@ export const MIGRATIONS = [
         ON public_registrations (coalesce(cleanup_checked_at, 0), coalesce(first_attempt_expires_at, expires_at)) WHERE attempted=1;
     `,
   },
+  {
+    version: 9,
+    name: 'enrollment link confirmation and attempt correlation',
+    sql: `
+      ALTER TABLE public_registrations ADD COLUMN confirmation_link_hash TEXT;
+      ALTER TABLE public_registrations ADD COLUMN attempt_id TEXT;
+      CREATE UNIQUE INDEX public_registration_link ON public_registrations (confirmation_link_hash) WHERE confirmation_link_hash IS NOT NULL;
+    `,
+  },
 ];

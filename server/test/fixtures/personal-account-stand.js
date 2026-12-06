@@ -64,7 +64,7 @@ async function requestBody(req) {
   return Buffer.concat(chunks).toString();
 }
 
-function fixtureIssuer(tls, registration) {
+function fixtureIssuer(tls, registration, now) {
   const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
   const jwk = { ...publicKey.export({ format: 'jwk' }), kid: 'fixture', alg: 'RS256', use: 'sig' };
   const codes = new Map();
@@ -139,7 +139,7 @@ function fixtureIssuer(tls, registration) {
       const iat = Math.floor(Date.now() / 1000);
       const claims = { iss: base(), sub, aud: 'grocery-fixture', nonce: fixture.params.get('nonce'), iat, exp: iat + 300 };
       if (fixture.who !== 'second') Object.assign(claims, { email, email_verified: variant !== 'unverified' });
-      if (user) Object.assign(claims, { amr: [variant === 'otp' ? 'otp' : 'phr'], groups: ['owner'], role: 'owner' });
+      if (user) Object.assign(claims, { amr: [variant === 'otp' ? 'otp' : 'phr'], auth_time: Math.floor(now() / 1000) - (variant === 'stale-auth' ? 300 : 0), groups: ['owner'], role: 'owner' });
       if (variant === 'audience') claims.aud = 'another-fixture-client';
       if (variant === 'extra-audience') claims.aud = ['grocery-fixture', 'another-fixture-client'];
       if (variant === 'azp') claims.azp = 'another-fixture-client';
@@ -178,10 +178,10 @@ function fixtureIssuer(tls, registration) {
         return user ? json(user) : json({}, 404);
       }
       if (req.method === 'POST' && action === 'one-time-access-token' && user) {
-        const { ttl } = JSON.parse(await requestBody(req));
-        if (ttl !== '20m') return json({}, 400);
+        const { ttl, groceryEnrollment } = JSON.parse(await requestBody(req));
+        if (ttl !== '20m' || groceryEnrollment !== true) return json({}, 400);
         enrollment.codes++;
-        return json({ token: 'TestCode0001' }, 201);
+        return json({ token: 'TestCode0001', groceryEnrollment: true }, 201);
       }
       return json({}, 404);
     }
@@ -190,7 +190,7 @@ function fixtureIssuer(tls, registration) {
   return { server, admin, calls, base, mcpToken, users, mail, enrollment };
 }
 
-export async function personalAccountStand({ now = Date.now, statusNow, provision, registration = false, enrollmentStateLimit } = {}) {
+export async function personalAccountStand({ now = Date.now, statusNow, provision, registration = false, enrollmentStateLimit, logRegistration } = {}) {
   const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'grocery-personal-account-'));
   const folders = [folder];
   const databases = [];
@@ -218,7 +218,7 @@ export async function personalAccountStand({ now = Date.now, statusNow, provisio
       '-addext', 'subjectAltName=DNS:localhost,IP:127.0.0.1', '-keyout', certKey, '-out', ca], { stdio: 'ignore' });
     const tls = { cert: await fs.readFile(ca), key: await fs.readFile(certKey) };
     const fetcher = fixtureFetch(tls.cert);
-    const provider = fixtureIssuer(tls, registration);
+    const provider = fixtureIssuer(tls, registration, now);
     servers.push(provider.server);
     await listen(provider.server);
     const issuer = provider.base();
@@ -295,7 +295,7 @@ export async function personalAccountStand({ now = Date.now, statusNow, provisio
       servers.push(provisioner);
     }
     const start = async () => {
-      account = await startPersonalAccount(env, { now, statusNow, fetcher, requestPi: stage?.requestPi, enrollmentStateLimit });
+      account = await startPersonalAccount(env, { now, statusNow, fetcher, requestPi: stage?.requestPi, enrollmentStateLimit, logRegistration });
       servers.push(account);
     };
     await start();

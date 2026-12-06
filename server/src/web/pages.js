@@ -87,35 +87,6 @@ export function renderSignIn(publicRegistration = false, enrollmentEnabled = fal
 ${enrollmentEnabled ? '<p><a href="/account/register">Create an account</a></p>' : ''}</section>`);
 }
 
-export function renderRegistration(step, { enrollmentCode, issuer, message } = {}) {
-  const ready = step === 'enroll' || step === 'retry' || step === 'resume';
-  const signOut = ready ? esc(new URL('/logout', issuer).href) : '';
-  const views = {
-    request: `<link rel="stylesheet" href="/account/register/assets/altcha.css">
-      <script type="module" src="/account/register/assets/bootstrap.js"></script>
-      ${message ? `<p class="flash err" role="alert">${esc(message)}</p>` : ''}
-      <form method="post" action="/account/register">
-      ${field('email', 'Email', '', { type: 'email', required: true, autocomplete: 'email', dir: 'ltr' })}
-      <altcha-widget auto="off" challenge="/account/register/challenge" name="altcha" type="checkbox" workers="2"
-        configuration='{"humanInteractionSignature":false}'></altcha-widget>
-      <noscript><p>Enable JavaScript to complete verification.</p></noscript>
-      <button type="submit">Send verification code</button></form>`,
-    sent: '<p>If registration is available for that address, a verification code will arrive by email. If no code arrives, wait 15 minutes before requesting another one.</p><p><a href="/account/register/confirm">Enter verification code</a></p>',
-    confirm: `<form method="post" action="/account/register/confirm">
-      ${field('code', 'Verification code', '', { required: true, autocomplete: 'one-time-code', dir: 'ltr' })}
-      <button type="submit">Confirm email</button></form>`,
-    enroll: enrollmentCode ? `<p>Copy this one-time code and enter it in Pocket ID within 20 minutes.</p>
-      <p dir="ltr"><strong>${esc(enrollmentCode)}</strong></p>
-      <p><a href="${esc(new URL('/login/alternative/code', issuer).href)}" target="_blank" rel="noopener noreferrer">Open Pocket ID</a></p>` : '',
-    retry: '<p>Grocery could not verify a passkey sign-in for this enrollment.</p>',
-  };
-  const continueLink = ready ? `<p>After adding your passkey, <a href="${signOut}" target="_blank" rel="noopener noreferrer">sign out of Pocket ID</a>.
-    Then sign in with your new passkey to finish registration.</p>
-    <p><a class="button" href="/account/register/continue">Continue with passkey</a></p>` : '';
-  return accountPage(`<header><h1>Create a Grocery account</h1></header>
-<section>${views[step] ?? ''}${continueLink}<p><a href="/account">Back to Grocery account</a></p></section>`);
-}
-
 const shufersalNotices = {
   pending: 'Finish signing in using the form you opened.',
   running: 'Checking the new Shufersal login. Reload to see the result.',

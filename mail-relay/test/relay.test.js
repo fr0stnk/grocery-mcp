@@ -104,6 +104,19 @@ test('loopback HTTPS relay authorizes only the fixed sender per token and signs 
   }
 });
 
+test('a bounded optional HTML part reaches SES beside plain text without entering logs', async t => {
+  const { request, logs, calls } = await setup(t, () => reply(200, { MessageId: 'fixture-only' }));
+  const html = '<p>Confirm email <strong>' + marker + '</strong></p>';
+  assert.equal((await request({ body: { ...message, html } })).status, 202);
+  assert.deepEqual(JSON.parse(new TextDecoder().decode(calls[0].body)).Content.Simple.Body, {
+    Text: { Data: message.text, Charset: 'UTF-8' },
+    Html: { Data: html, Charset: 'UTF-8' },
+  });
+  assert.equal((await request({ body: { ...message, html: null } })).status, 400);
+  assert.equal((await request({ body: { ...message, html: 'a'.repeat(12_289) } })).status, 400);
+  assert.doesNotMatch(JSON.stringify(logs), new RegExp(marker));
+});
+
 test('rejects alternate routes, invalid recipients, injection and oversized or slow bodies before SES', async t => {
   const { request, logs, calls } = await setup(t, () => reply(200, {}), { bodyTimeout: 80 });
   assert.equal((await request({ route: '/send?code=' + marker })).status, 404);

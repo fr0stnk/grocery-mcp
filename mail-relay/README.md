@@ -4,6 +4,8 @@ This relay gives applications on one host a private HTTPS endpoint for transacti
 
 ## Request contract
 
+Authenticated callers may include a nonempty `html` string in addition to the required `text`. SES receives the two UTF-8 parts in one message. The 16 KiB request limit and the existing per-client sender rules apply to both formats. The relay records outcomes without logging either body.
+
 Send `POST /send` with `Content-Type: application/json`, a Bearer token, and a JSON object with exactly four strings.
 
 ```json

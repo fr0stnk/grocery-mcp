@@ -28,8 +28,8 @@ function requestCleanup(socketPath, subject) {
 
 export function createRegistrationMaintenance(db, { reconcile, now = Date.now, report = log } = {}) {
   const removeExpired = db.prepare('DELETE FROM public_registrations WHERE attempted=0 AND expires_at<=?');
-  const redact = db.prepare(`UPDATE public_registrations SET email_enc=NULL, code_hash=NULL, browser_hash=NULL
-    WHERE attempted=1 AND expires_at<=? AND (email_enc IS NOT NULL OR code_hash IS NOT NULL OR browser_hash IS NOT NULL)`);
+  const redact = db.prepare(`UPDATE public_registrations SET email_enc=NULL, code_hash=NULL, confirmation_link_hash=NULL, browser_hash=NULL
+    WHERE attempted=1 AND expires_at<=? AND (email_enc IS NOT NULL OR code_hash IS NOT NULL OR confirmation_link_hash IS NOT NULL OR browser_hash IS NOT NULL)`);
   const candidates = db.prepare(`SELECT provider_subject AS subject FROM public_registrations
     WHERE attempted=1 AND expires_at<=? AND coalesce(first_attempt_expires_at, expires_at)<=?
     ORDER BY coalesce(cleanup_checked_at, 0), coalesce(first_attempt_expires_at, expires_at) LIMIT 16`);
