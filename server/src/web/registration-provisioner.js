@@ -86,8 +86,8 @@ function createPocketProvision(request, group) {
     }), 201);
     if (user?.id !== subject || user.username !== username || user.email?.toLowerCase() !== email || user.emailVerified !== true ||
         user.isAdmin !== false || user.disabled !== false || user.userGroups?.length !== 1 || user.userGroups[0]?.id !== group) return null;
-    const reply = await result(await request(`/${subject}/one-time-access-token`, { ttl: '20m' }), 201);
-    return validPocketCode(reply?.token) ? reply.token : null;
+    const reply = await result(await request(`/${subject}/one-time-access-token`, { ttl: '20m', groceryEnrollment: true }), 201);
+    return reply?.groceryEnrollment === true && validPocketCode(reply.token) ? reply.token : null;
   };
 }
 

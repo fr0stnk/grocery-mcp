@@ -72,7 +72,7 @@ test('registration maintenance reconciles expired records, interrupted sends and
     }
     const user = users.get(subject);
     if (!user) return new Response(null, { status: 404 });
-    if (action === 'one-time-access-token') return Response.json({ token: 'TestCode0001' }, { status: 201 });
+    if (action === 'one-time-access-token') return Response.json({ token: 'TestCode0001', groceryEnrollment: true }, { status: 201 });
     assert.equal(action, undefined);
     const response = Response.json(user);
     await faults.afterUserRead?.(subject);

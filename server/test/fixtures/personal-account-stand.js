@@ -178,10 +178,10 @@ function fixtureIssuer(tls, registration, now) {
         return user ? json(user) : json({}, 404);
       }
       if (req.method === 'POST' && action === 'one-time-access-token' && user) {
-        const { ttl } = JSON.parse(await requestBody(req));
-        if (ttl !== '20m') return json({}, 400);
+        const { ttl, groceryEnrollment } = JSON.parse(await requestBody(req));
+        if (ttl !== '20m' || groceryEnrollment !== true) return json({}, 400);
         enrollment.codes++;
-        return json({ token: 'TestCode0001' }, 201);
+        return json({ token: 'TestCode0001', groceryEnrollment: true }, 201);
       }
       return json({}, 404);
     }
