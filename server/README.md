@@ -361,6 +361,8 @@ Run the isolated acceptance from `server/`. It requires Node.js and OpenSSL and 
 node --test test/public-registration.test.js
 ```
 
+The shared mail limit test solves each ALTCHA challenge in turn, then submits 32 registration requests concurrently.
+
 Enrollment maintenance clears expired email and code data. It attempts reconciliation 20 hours after the first confirmed enrollment expires and reports unresolved attempts after 24 hours. New email requests and confirmations keep that deadline. An existing Grocery identity protects its Pocket ID account and store grants. The private provisioner asks the compatible SQLite-backed issuer to verify the account and absence of passkeys in the same write transaction as deletion. It keeps records with conflicting evidence or unavailable dependencies for another attempt. The maintenance service has SQLite access and a private Unix socket, with the Pocket ID administrator key confined to the provisioner.
 
 Grocery can read its relay Bearer token from `GROCERY_REGISTRATION_MAIL_TOKEN_FILE`. The existing `GROCERY_REGISTRATION_MAIL_TOKEN` setting applies when the file is absent from configuration. For certificates issued by a dedicated CA, `GROCERY_REGISTRATION_MAIL_CA_FILE` sets trust for the relay connection only. The optional Compose overlay mounts both files into the account service.
