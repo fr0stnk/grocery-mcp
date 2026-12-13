@@ -165,12 +165,14 @@ A past Shufersal order shows a single delivery line and no service fee, so none 
 
 How a product's price changed, per store. Give a `barcode` (every store), a `store` with a `productId`, or a saved `preference`. `days` sets the period: 90 by default, at most 365.
 
-For each store's product the tool returns the daily `series` and `current` price (with any promotion), plus:
-- `lowest` and `highest`, with their days;
-- `usualPrice`, the median before the latest day, and `vsUsual`, today's price minus it. A promotion with `vsUsual` at 0 or above is not a real discount;
-- `isLowestSeen` and `change30Days`.
+For each product the tool returns the daily `series`, `daysSeen`, the `lowest` and `highest` prices with their dates, and the latest observation as `current`. It marks `current` as stale when the latest day precedes today.
 
-Prices are recorded in the `prices` table of the database: one row per store, product and day, kept for 400 days. Every fresh search result is recorded, from any tool and any client. The HTTP server also searches every saved preference once a day, so the products the household buys build a history without anyone searching for them. A product that was never searched has no history yet.
+- `usualDays` counts observed days before the latest one. With at least one earlier day, `usualPrice` is their median. For an even count, average the two middle prices and round half an agora up. `vsUsual` subtracts that displayed median from the latest price. For example, earlier prices of ₪6 and ₪14 give a median of ₪10 and a difference of +₪1 at ₪11. A short history provides little evidence for judging a promotion.
+- `isLowestSeen` compares the latest price with the recorded minimum. `change30Days` compares it with the most recent observation at least 30 days earlier, when available.
+
+The `prices` table retains the latest live observation per catalog, product and Israeli calendar day for 400 days. Redisplaying an observation, including after midnight, leaves its original day and time unchanged. The HTTP preference tracker also searches saved preferences once a day when enabled.
+
+Explicitly selected accounts keep separate histories across sign-ins. This applies to product IDs, barcodes and saved preferences. Existing shared history stays in the shared catalog. The daily series for one account can include different branches if that account changes branch. The cache separates current sessions and branches.
 
 ### `add_basket_to_cart`
 
@@ -183,15 +185,18 @@ This tool adds several products to **one** store's real cart in a single call, u
 | `dry_run` | Preview only; the cart is not changed |
 | `idempotency_key` | Optional opaque key, 1–128 characters, for Rami Levy additions. Reuse it for the same logical request. |
 
-- **The server checks every product before anything is added, and a dry run uses exactly the same checks.** Each product is looked up in fresh search results (up to 15 minutes old), or else with a live search by its code. Rejected items get a stable code:
+- **A dry run checks the catalog and quantity rules without changing the cart.** A real write also checks the store's response. Rejected items get a stable code.
   - `PRODUCT_NOT_FOUND` for an unknown product,
   - `OUT_OF_STOCK`, including Rami Levy items not sold at the branch,
   - `ALREADY_IN_CART` for a Shufersal product sold by weight already in the cart, whose weight is changed in Shufersal's app. Units and packs already in the cart are raised by the requested amount instead,
   - `UNSUPPORTED_PRODUCT_ID` for anything that is not a Shufersal code; variant codes such as `P_7296073409441_42` are accepted,
   - `INVALID_QUANTITY` for a fractional quantity of an item sold by unit or pack, or a Shufersal weight that is not in 0.5 kg steps. Products sold by weight take their quantity in kilograms in both stores,
   - `PRODUCT_NOT_VERIFIED` for a Rami Levy product that cannot be found again. A product outside the 15-minute search cache is re-checked live: by the barcode it had when this server last saw it (from the price history, up to two days back), otherwise by that name or the given `name`. Rami Levy's catalog cannot be searched by product id, and a caller's name and price are never trusted on their own.
-- Each result line has a `status`. Shufersal returns `added`, `would-add` or `rejected`. A real Rami Levy request can also return `unverified`. The summary counts `requested`, `accepted`, `rejected` and `added`.
-- **Shufersal:** only the checked items go to the adapter's bulk `add_to_cart`, in one call. The adapter's per-line outcome is reported back. The adapter leaves a product that is already in the cart unchanged, so the server then raises it with `set_quantity` to the existing quantity plus the requested one, and confirms the new quantity in the returned cart (`cartQuantity`). A total above Shufersal's 30-unit limit is rejected as `INVALID_QUANTITY` and nothing is changed.
+- Results follow the original input order. Each line has a `status` of `would-add` (preview only), `added`, `rejected` or `unverified`. For real writes, `accepted` and `added` count confirmed input lines. Unresolved lines count toward `unverified` and keep `complete` false.
+- **Shufersal** groups valid lines by product code before calling `add_to_cart`. Previews and writes reject the entire group as `INVALID_QUANTITY` if it exceeds 30 units or packs, or 100 kg. A real write checks the store's returned quantity for the product and selling method. Each original line keeps its requested quantity and can report the same final `cartQuantity`.
+  - For units and packs already in the cart, the server uses `set_quantity` once per code. Starting with 5 and adding 2 and 3 gives one target of 10. A target above 30 is rejected before that call. Previews cannot check the starting quantity.
+  - An interrupted, ambiguous or mismatched result gives `unverified` with `CART_UNVERIFIED` and `safeToRetry: false`. The server stops further quantity updates. Check the cart in Shufersal before making another change. Never automatically resend an unverified addition.
+  - Concurrent `add_basket_to_cart` writes sharing the same Shufersal adapter instance in one process receive `CART_SYNC_IN_PROGRESS` while a change is running. The competing write is not sent. This guard does not cover separate processes, direct store tools or changes made in the retailer's app.
 - **Rami Levy:** the server supplies product names and prices. `listedAtBranch` reports catalog assortment. A listed offer still has `inStock: null` when shelf stock is unknown; it can be used for estimated prices. Differences from the request price are reported as `priceChanged`. An old catalog result returned as stale on lookup cannot authorize a write. Weighed quantities use kilograms with at most two decimal places. The adapter sends the whole cart in a single sync. A line listed in the sync response can carry `writeReportedAccepted: true` while its checkout state remains unverified.
 - Nothing is ordered or paid. Checkout happens in the store's app or site.
 
@@ -205,12 +210,38 @@ The combined MCP server uses the same cart journal for HTTP and stdio. Rami Levy
 
 - `IDEMPOTENCY_KEY_CONFLICT` means the account already used the key for different arguments or a different tool.
 - `CART_SYNC_IN_PROGRESS` means the account has a cart change running. Retry the same request with the same key after it finishes.
-- `CART_SYNC_UNKNOWN` means the store may have applied the change. Inspect the cart on the retailer's site before choosing the next action. The server will not resend the request with that key, including after a restart. An executor that exited mid-call releases the account for a new independent request.
+- `CART_SYNC_UNKNOWN` means the store may have applied the change. A lost response, an interrupted executor or a failure to save the result after sending can leave this state. An authorized replay with the same key and arguments never resends the change. The original caller can retrieve the saved response. Other authorized shoppers receive only the unknown-outcome error for that key.
+- `CART_RECONCILIATION_REQUIRED` means an earlier unknown outcome has paused new changes to this account. The new request was never sent. This also covers unkeyed changes, removals and clears. Reads, previews and other accounts remain available. An acknowledged write with `verification: "unverified"` due only to a missing independent read does not pause the account.
 - `CART_SYNC_UNAVAILABLE` means the journal was unavailable before the write. The server requires a durable reservation before contacting the adapter for a mutation. The server returns `INVALID_ARGUMENT` for a key supplied on a Shufersal request.
 
 Calls without a key are recorded and serialized with other writes, including `rami_levy_remove_item` and `rami_levy_clear_cart`. A dry run reserves no key. A completed journal write can carry an unverified storefront outcome. The journal records the account, caller ID, operation, timestamps and the safe fields needed for replay. A local rollback leaves the retailer outcome unknown.
 
 The guarantee covers combined processes on the same host sharing both the grocery database volume and the Rami Levy cart volume. Keep `grocery.db` and its adjacent `.cart-locks` directory on local storage. Linux uses the kernel advisory lock via `flock` (included in the Docker base image), and other platforms use a separate SQLite gate file. Direct calls to a standalone retailer adapter or edits on the retailer's website are outside this guarantee. The default Rami adapter runs its cart handlers in the combined process, so the account lock remains held after an MCP request times out until the handler finishes.
+
+#### Reconciling an unknown Rami Levy write
+
+The retailer receives a full cart replacement. A new addition from a stale local copy could erase a change that the retailer already applied. Only a local operator with access to the existing journal and adapter files can resume writes. The command has no MCP endpoint and sends nothing to the store.
+
+1. Ask everyone using this account to pause other changes. Confirm the active store account, branch and fulfillment method with its owner. From the repository root, use the same files and paths as the combined server. Get the pending operation ID with the read-only command below. A null ID means there is no pending operation. If a request is still running, wait for it to finish and check again.
+
+   ```sh
+   node server/src/reconcile-rami-cart.js --status --journal "$JOURNAL" --account "$STORE_ACCOUNT_ID"
+   ```
+
+2. Reload the retailer checkout and independently inspect **every** product ID and quantity. Compare them with the local `rami_levy_view_cart` result. A local view alone cannot establish the retailer's state. If the retailer has applied a change missing locally, preserve the differences and consult the owner. Only with their explicit agreement, manually align the cart in the retailer interface with the local copy. Reload and recheck the complete retailer cart. Leave writes paused if the owner wants to keep a difference or the context cannot be confirmed.
+3. Supply the fresh retailer snapshot on standard input from a protected file. The following synthetic example shows the required JSON shape. Use one entry per product, numeric quantities with up to two decimal places and `[]` only for a confirmed empty cart.
+
+   ```json
+   {"storeAccountId":"example-account","operationId":"example-operation","branch":"412","complete":true,"items":[{"productId":"101","quantity":1.25}]}
+   ```
+
+   ```sh
+   node server/src/reconcile-rami-cart.js --journal "$JOURNAL" --cart "$CART_DB" < "$RETAILER_SNAPSHOT"
+   ```
+
+4. Expect `{"resolved":true}` and recheck status. The command holds the account lock, checks the owner, operation, branch and mirror, and compares the entire cart. An exact match records the resolution while retaining the original journal and replay result. No write is retried. A mismatch keeps the account paused. There is no force option.
+
+Schema 10 gives the adapter's local copy a persistent identity at send time. For older operations, use the original account's configured adapter path and branch (`RAMI_LEVY_DB_PATH` and `RAMI_LEVY_STORE` where set), or its original isolated account directory. Schema 9 did not record the original mirror identity. Verify that context independently before recovery. Migration preserves unresolved history unless a later complete verified write established a new baseline.
 
 ### `server_info` and version reporting
 
@@ -259,7 +290,7 @@ MCP cannot message a user outside a conversation. For a daily check, a client's 
 
 ### Search cache
 
-`search_all_stores` and `compare_basket` share an in-memory cache (`src/cache.js`), keyed by store, Rami Levy branch and query:
+`search_all_stores` and `compare_basket` share an in-memory cache (`src/cache.js`). Each key includes the store and query, with a separate context for the configured branch or selected account and session.
 
 - Each store is asked for a fixed batch of up to 20 results, so a cached search serves any `limit`.
 - Results are reused for 15 minutes, an empty result for only 1 minute: a store under load answers some searches with nothing, and that must not hide its products for long.
@@ -267,7 +298,9 @@ MCP cannot message a user outside a conversation. For a daily check, a client's 
 - When Shufersal's direct search fails (a timeout or an expired session) and the adapter's search then finds nothing either, that is a store error, not an empty catalog.
 - Concurrent identical searches share one fetch, and each store runs at most 4 searches at once.
 - Carts, orders and status are never cached.
-- Each store's status includes `fetchedAt`, plus `cached: true` when the result came from the cache.
+- `fetchedAt` is the original observation time. A cache hit at any level sets `cached: true` and preserves the remaining lifetime. Stale observations stay stale until a new observation arrives. A basket reports the oldest observation time among its searches, including retries.
+- Product checks use the newest fresh observation in the same catalog, whether it came from a name or barcode query. Conflicting observations at the same time require another lookup.
+- Versioned catalog lookups request `lookupVersion: 1`, or the `X-Grocery-Lookup-Version: 1` header for batches. They return `value`, `fetchedAt`, `cached` and `stale`. Older callers still receive arrays. A reader receiving an array or an invalid time reports `stale: true` and `fetchedAt: null`, skips recording and requests a new observation on the next search.
 
 ### Language
 
@@ -301,7 +334,7 @@ The bridge connects to `GROCERY_BRIDGE_URL` (default `http://127.0.0.1:8791/mcp`
 The server keeps its state in SQLite, `grocery.db` under `GROCERY_DATA_DIR` (the `grocery-data` volume in Docker), opened in WAL mode so the HTTP server and one-shot stdio runs can share it. `src/db/` holds:
 
 - `migrations.js`: numbered, append-only migrations, applied in order at start. The SQL avoids SQLite-only features (TEXT ids and timestamps, encrypted values as TEXT), so the database can move to PostgreSQL later with a new driver and a data copy.
-- the tables: `users`, `store_accounts` (one Shufersal or Rami Levy login, owned by the person who connected it), `store_access` (who may use which store account, as `owner`, `shopper` or `viewer`), `addresses`, `preferences` (per person), `carts` and `cart_syncs` (per store account, with idempotency keys), `audit_log` and `prices`;
+- the tables include `users`, `store_accounts` (one Shufersal or Rami Levy login, owned by the person who connected it), `store_access` (who may use which store account, as `owner`, `shopper` or `viewer`), `addresses`, `preferences` (per person), `carts`, `cart_syncs` (per store account, with idempotency keys), `cart_reconciliations` (pending and resolved operations), `audit_log` and `prices`
 - `vault.js`: envelope encryption for secrets and personal data. Each value gets its own random AES-256-GCM key, wrapped by the master key `GROCERY_MASTER_KEY`, which lives only in the server's environment. The row and field are bound as associated data, so a value copied elsewhere does not open. Retired keys in `GROCERY_MASTER_KEYS_OLD` keep old values readable after a rotation.
 - `bootstrap.js`: run at every start, it adds what is missing. Until sign-in arrives there is one person, the owner, with a store account for each configured store whose login still comes from the environment (`status: environment`). Older `preferences.json` and `price-history.db` files are imported once and renamed with `.imported`.
 
@@ -625,6 +658,7 @@ npm run lint       # ESLint
 
 The tests use stand-in adapters from `test/fixtures/`, so they need no credentials or network access:
 
+- `catalog-observations.test.js` and `history.test.js` cover observations across midnight, cache refills and failures, compatible lookup formats, conflicting prices, isolated account histories and median rounding.
 - `normalize.test.js` covers size, price, barcode and promotion parsing, both stores' result shapes, weighed items, error reporting, sorting and barcode grouping. The cases come from live search results.
 - `http.test.js` runs the server in HTTP mode with stdin closed. It also checks catalog search against a local stand-in for the catalog API, including the store and User-Agent sent and the barcode pairing. It covers listing tools and annotations, search, two clients sharing one store process, 404, 405, 400 and a foreign `Host` header, and read-only mode.
 - `shufersal-search.test.js` covers cookie matching (domain, path, expiry, secure), the direct search against a local stand-in, raw result mapping, promotion parsing, Rami Levy branch stock, and falling back to the adapter.
@@ -657,6 +691,7 @@ The tests use stand-in adapters from `test/fixtures/`, so they need no credentia
 | `src/accounts.js` | `account_status`, Rami Levy token expiry and remembered login failures |
 | `src/bridge.js` | stdio-to-HTTP relay for clients such as Claude Desktop |
 | `src/order.js` | `add_basket_to_cart`: one bulk add per store |
+| `src/shufersal-cart.js` | Groups repeated Shufersal additions and verifies returned cart quantities |
 | `src/preferences.js` | Household preference store and its three tools |
 | `src/web/` | The account page: profile, address and store logins, with its listener guard, CSRF and page markup |
 | `src/shufersal-session.js` | Reads and writes the Shufersal adapter's cookie jar for the session vault |
@@ -665,11 +700,13 @@ The tests use stand-in adapters from `test/fixtures/`, so they need no credentia
 | `src/history.js` | Price history: SQLite recording, `price_history` and the daily preference tracker |
 | `src/version.js` | Version from `package.json`, and build info: commit, build date, image tag and upstream commits |
 | `src/cache.js` | Search cache with stale fallback, and the per-store concurrency limiter |
+| `src/catalog-lookup.js` | Versioned lookups, cache contexts and public error handling |
 | `src/normalize.js` | Converts each store's results to the shared shape, and parses sizes, prices, barcodes and promotions |
 | `src/shufersal-search.js` | Direct Shufersal search with the adapter's saved session, read-only |
 | `src/rami-catalog.js` | Client for Rami Levy's public catalog search |
 | `src/rami-cart.js` | Runs the pinned adapter's Rami Levy cart handlers and captures the sync outcome |
 | `src/rami-cart-confirmation.js` | Checks independent snapshots, reconciles proven quantities and reports verification |
+| `src/reconcile-rami-cart.js` | Local operator command to compare a complete retailer snapshot and resolve an uncertain cart write |
 
 `src/app.js` uses the SDK's low-level `Server` class to publish the adapters' JSON Schemas. The combined server adds `idempotency_key` to the supported Rami Levy write tools.
 

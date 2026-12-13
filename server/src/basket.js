@@ -653,6 +653,17 @@ async function relevantHit(store, query, opts) {
   return { ...hit, value: items };
 }
 
+function basketStatus(outcomes) {
+  const failed = outcomes.filter(o => o.error);
+  const hits = outcomes.filter(o => o.hit).map(o => o.hit);
+  if (!hits.length) return { ok: false, ...(failed[0] ?? { error: 'no results' }) };
+  const oldest = hits.find(h => !h.fetchedAt) ?? hits.reduce((a, b) => (a.fetchedAt < b.fetchedAt ? a : b));
+  const status = storeStatus({ ...oldest, cached: hits.some(h => h.cached), stale: hits.some(h => h.stale) });
+  delete status.count;
+  if (failed.length) status.failedSearches = failed.length;
+  return status;
+}
+
 export async function compareBasket(stores, args = {}, { timeoutMs = 45_000, cache = searchCache, preferences = null, delivery = null, catalogOnly = false } = {}) {
   if (catalogOnly && Object.hasOwn(args, 'source')) throw new StoreError('Past orders are unavailable on the catalog server', 'INVALID_ARGUMENT');
   const selected = selectStores(stores, args.stores);
@@ -664,6 +675,7 @@ export async function compareBasket(stores, args = {}, { timeoutMs = 45_000, cac
   // One search per distinct query and store; the cache also merges repeats.
   const queries = [...new Set(items.map((it) => it.query))];
   const searches = new Map();
+  const retries = new Map();
   await Promise.all(
     selected.flatMap((store) =>
       queries.map(async (q) => {
@@ -675,23 +687,6 @@ export async function compareBasket(stores, args = {}, { timeoutMs = 45_000, cac
       }),
     ),
   );
-
-  const status = {};
-  for (const store of selected) {
-    const outcomes = queries.map((q) => searches.get(`${store.id}|${q}`));
-    const failed = outcomes.filter((o) => o.error);
-    const hits = outcomes.filter((o) => o.hit).map((o) => o.hit);
-    if (!hits.length) {
-      status[store.id] = { ok: false, ...(failed[0] ?? { error: 'no results' }) };
-      continue;
-    }
-    const oldest = hits.reduce((a, b) => (a.fetchedAt < b.fetchedAt ? a : b));
-    status[store.id] = {
-      ...storeStatus({ ...oldest, cached: hits.some((h) => h.cached), stale: hits.some((h) => h.stale) || undefined, error: hits.find((h) => h.stale)?.error }, hits.length),
-      ...(failed.length ? { failedSearches: failed.length } : {}),
-    };
-    delete status[store.id].count;
-  }
 
   // A barcode a store does not stock falls back to searching that store by name.
   const fallbacks = [];
@@ -727,7 +722,11 @@ export async function compareBasket(stores, args = {}, { timeoutMs = 45_000, cac
       const terms = queryTerms(it.query);
       if (best.length && !best[0].unrequested && matchedTerms(best[0], terms) === terms.length) return;
       for (const q of forms) {
-        const hit = await relevantSearch(s, q, { timeoutMs, cache }).catch(() => null);
+        const hit = await relevantSearch(s, q, { timeoutMs, cache }).catch(error => {
+          retries.set(`${s.id}|${q}`, storeSearchError(error));
+          return null;
+        });
+        if (hit) retries.set(`${s.id}|${q}`, { hit: hit.hit });
         const plain = hit ? relevantOnly(hit.items, it.query).kept : [];
         if (plain.length) singular.set(`${s.id}|${it.query}`, plain);
         if (usable(plain).length) return;
@@ -848,6 +847,13 @@ export async function compareBasket(stores, args = {}, { timeoutMs = 45_000, cac
     }
   }
 
+  // Name and singular retries can contribute older offers than the initial searches.
+  const status = {};
+  for (const { id } of selected) {
+    const outcomes = [...searches, ...retries].filter(([key]) => key.startsWith(id + '|')).map(([, result]) => result);
+    status[id] = basketStatus(outcomes);
+  }
+
   // overall answers "which store is cheaper" over every item that can be compared: like for like, or at an equal amount.
   const estimated = lines.filter((l) => l.unitPriceComparison);
   let overall = null;
@@ -915,7 +921,9 @@ export async function compareBasket(stores, args = {}, { timeoutMs = 45_000, cac
   if (lines.some((l) => l.constraints?.unverifiedPack || (l.constraints?.itemSize && Object.values(l.offers).some((o) => !o)))) notes.push('Confirm the number of units and the size of each unit before choosing a different pack.');
   const foreign = lines.filter((l) => untranslated(l)).map((l) => l.query);
   if (foreign.length) notes.push(`The store catalogs are in Hebrew and these items have no Hebrew letters: ${foreign.join(', ')}. Their offers are marked ${UNTRANSLATED} and left out of every total. Translate them to Hebrew (for example milk → חלב) and compare again.`);
-  for (const [id, st] of Object.entries(status)) if (st.stale) notes.push(`${id} did not answer; its prices are cached from ${st.fetchedAt}.`);
+  for (const [id, st] of Object.entries(status)) if (st.stale) notes.push(st.fetchedAt
+    ? `${id} prices may be outdated. The oldest observation is from ${st.fetchedAt}.`
+    : `${id} prices may be outdated. The observation time is unknown.`);
 
   if (fromOrder) notes.push(`Prices are today's, not what order ${fromOrder.info.order} cost; its paid total includes delivery and any weighing differences.`);
   if (lines.some((l) => Object.values(l.offers).some((o) => o?.matchedBy === 'name'))) notes.push('Offers with matchedBy: name were found by product name, not barcode; check they are the same product.');

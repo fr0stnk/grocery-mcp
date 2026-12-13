@@ -3,21 +3,22 @@ import { packsFor } from './basket.js';
 import { searchCache, searchStore, storeSearchPrefix } from './search.js';
 import { fitsRamiCartPrecision, KEY_SCHEMA, requestKey } from './cart-args.js';
 import { describeRamiWrite } from './rami-cart-confirmation.js';
+import { shufersalBasket } from './shufersal-cart.js';
 
 const MAX_ITEMS = 60;
-const SHUFERSAL_MAX_QUANTITY = 30;
 
 export const ADD_BASKET_TOOL = {
   name: 'add_basket_to_cart',
   title: 'Add a basket to one store\'s cart',
   description:
     'Add several products to one store\'s real cart in a single step, usually the chosen store\'s offers from compare_basket. ' +
-    'Pass each offer\'s productId and quantity. The server checks every product before anything is added, with the same checks in a dry run: ' +
-    'unknown products and out-of-stock items are rejected with a code; for products sold by weight (both stores) quantity is kilograms ' +
+    'Pass each offer\'s productId and quantity. Previews check catalog and quantity rules. Existing cart quantities are checked on a real write. ' +
+    'Unknown products and out-of-stock items are rejected with a code. For products sold by weight (both stores) quantity is kilograms ' +
     '(Shufersal in 0.5 kg steps), and packs and units take whole numbers: for a compare_basket offer with packs (Shufersal packaged produce), pass packs, not kilograms; ' +
     'and Rami Levy names and prices come from the server\'s own search results rather than the request ' +
     '(a Rami Levy product outside recent results is looked up by its name, and refused as PRODUCT_NOT_VERIFIED if not found). ' +
     'Each item gets a status (added, would-add, rejected or unverified). A real Rami Levy write is complete only after separate cart verification. ' +
+    'Repeated Shufersal codes add up to at most 30 units or packs or 100 kg per product. For unverified Shufersal items check the cart before making another change. Never retry them automatically. ' +
     'Quantities are added to what is already in the cart. Use dry_run: true to preview. Always supply an idempotency_key for a Rami Levy addition and reuse ' +
     'the same key and arguments after a lost response. To retry rejected lines, use only those marked safeToRetry and a new key. ' +
     'Nothing is ordered or paid. Show the user the list and store before calling.',
@@ -75,6 +76,13 @@ export function parseCartRequest(args) {
 
 const reject = (it, code, message) => ({ productId: it.productId, quantity: it.quantity, status: 'rejected', code, message });
 
+function usableObservation(hit, cache) {
+  const time = Date.parse(hit.fetchedAt);
+  if (hit.stale || !Number.isFinite(time) || new Date(time).toISOString() !== hit.fetchedAt) return false;
+  const age = cache.now() - time;
+  return age >= 0 && age < cache.ttlMs;
+}
+
 /** The product as the server last saw it: fresh search results first, then a live search by its code. */
 async function lookup(store, productId, cache) {
   const same = (x) => x.store === store.id && x.productId.toUpperCase() === productId.toUpperCase();
@@ -85,6 +93,7 @@ async function lookup(store, productId, cache) {
   // Searching Shufersal for a product's number returns that product.
   try {
     const hit = await searchStore(store, digits, { cache });
+    if (!usableObservation(hit, cache)) return undefined;
     return hit.value.find(same) ?? null;
   } catch {
     return undefined;
@@ -98,7 +107,8 @@ async function checkShufersal(store, it, cache) {
   if (!product) return reject(it, 'PRODUCT_NOT_FOUND', `${it.productId} was not found in Shufersal's catalog`);
   if (product.inStock === false) return reject(it, 'OUT_OF_STOCK', `${product.name} is out of stock`);
   // Weighed products are added by weight in kg (0.5 kg steps), packs and units in whole numbers.
-  const method = product.sellingMethod ?? (product.priceBasis === 'kg' ? 'BY_WEIGHT' : product.priceBasis === 'package' ? 'BY_PACKAGE' : 'BY_UNIT');
+  const method = product.sellingMethod === 'CUSTOMER_SELECTION' ? 'BY_UNIT' :
+    product.sellingMethod ?? (product.priceBasis === 'kg' ? 'BY_WEIGHT' : product.priceBasis === 'package' ? 'BY_PACKAGE' : 'BY_UNIT');
   if (method === 'BY_WEIGHT') {
     if (!(it.quantity >= 0.5 && Number.isInteger(it.quantity * 2))) return reject(it, 'INVALID_QUANTITY', `${product.name} is sold by weight in steps of 0.5 kg; give the weight in kg, e.g. 1.5`);
   } else if (!Number.isInteger(it.quantity)) {
@@ -130,7 +140,7 @@ async function ramiProduct(store, it, cache, history) {
     try {
       const hit = await searchStore(store, q, { cache });
       const found = hit.value.find((x) => x.store === store.id && x.productId === it.productId);
-      if (hit.stale) stale = { stale: true, fetchedAt: hit.fetchedAt };
+      if (!usableObservation(hit, cache)) stale = { stale: true, fetchedAt: hit.fetchedAt };
       else if (found) return { product: found, fetchedAt: hit.fetchedAt };
     } catch {
       failed = true;
@@ -142,7 +152,7 @@ async function ramiProduct(store, it, cache, history) {
 async function checkRamiLevy(store, it, cache, history) {
   const found = await ramiProduct(store, it, cache, history);
   const product = found?.product;
-  const ageMs = found ? Math.max(0, cache.now() - Date.parse(found.fetchedAt)) : undefined;
+  const ageMs = found?.fetchedAt ? Math.max(0, cache.now() - Date.parse(found.fetchedAt)) : null;
   const catalog = found ? { catalogAgeMs: ageMs, catalogStock: found.stale ? 'stale' : product.inStock === true ? 'in_stock' :
     product.listedAtBranch === false ? 'not_listed' : product.inStock === false ? 'out_of_stock' : 'unknown',
   listedAtBranch: product?.listedAtBranch ?? null } : {};
@@ -160,31 +170,15 @@ async function checkRamiLevy(store, it, cache, history) {
   return { ...it, name: product.name, price: product.price, priceBasis: basis, priceSource: 'server', ...catalog, ...changed };
 }
 
-/** Raises a product already in the Shufersal cart by the requested quantity, then checks the cart. */
-async function topUpShufersal(store, c, inCart, describe) {
-  const target = inCart + c.quantity;
-  if (!Number.isFinite(inCart)) return { ...describe(c, 'rejected'), code: 'STORE_REJECTED', message: 'already in the cart, with a quantity Shufersal did not report' };
-  if (target > SHUFERSAL_MAX_QUANTITY) {
-    return { ...describe(c, 'rejected'), code: 'INVALID_QUANTITY', message: `${inCart} already in the cart; ${target} would exceed Shufersal's limit of ${SHUFERSAL_MAX_QUANTITY}`, cartQuantity: inCart };
-  }
-  try {
-    const result = await store.callTool('set_quantity', { code: c.productId.toUpperCase(), quantity: target });
-    const body = parseText(result);
-    const now = Array.isArray(body?.products) ? body.products.find((p) => String(p.code).toUpperCase() === c.productId.toUpperCase())?.quantity : undefined;
-    if (!result.isError && now === target) return { ...describe(c, 'added'), cartQuantity: target };
-    return { ...describe(c, 'rejected'), code: 'STORE_REJECTED', message: `could not raise the quantity from ${inCart} to ${target}`, cartQuantity: now ?? inCart };
-  } catch (error) {
-    return { ...describe(c, 'rejected'), code: 'STORE_ERROR', message: error.message, cartQuantity: inCart };
-  }
-}
-
 function summary(store, dryRun, results) {
   const count = (status) => results.filter((r) => r.status === status).length;
+  const unverified = store === 'shufersal' ? count('unverified') : 0;
   return {
     store,
     dryRun,
     requested: results.length,
-    accepted: results.length - count('rejected'),
+    accepted: results.length - count('rejected') - unverified,
+    ...(unverified ? { unverified } : {}),
     rejected: count('rejected'),
     ...(dryRun ? {} : { added: count('added') }),
     complete: results.every((r) => r.status === (dryRun ? 'would-add' : 'added')),
@@ -200,7 +194,6 @@ export async function addBasketToCart(stores, args = {}, { cache = searchCache, 
 
   const check = store.id === 'shufersal' ? checkShufersal : checkRamiLevy;
   const checked = await Promise.all(items.map((it) => check(store, it, cache, history)));
-  const valid = checked.filter((c) => c.status !== 'rejected');
   const describe = (c, status) => ({
     productId: c.productId, name: c.name, quantity: c.quantity, price: c.price, priceSource: c.priceSource, status,
     ...(store.id === 'rami-levy' && { priceBasis: c.priceBasis, catalogStock: c.catalogStock, catalogAgeMs: c.catalogAgeMs, listedAtBranch: c.listedAtBranch }),
@@ -208,36 +201,24 @@ export async function addBasketToCart(stores, args = {}, { cache = searchCache, 
     ...(c.priceChanged ? { priceChanged: c.priceChanged } : {}),
   });
 
-  if (dryRun || !valid.length) {
-    const result = summary(store.id, dryRun, checked.map((c) => (c.status === 'rejected' ? c : describe(c, 'would-add'))));
-    return dryRun || store.id !== 'rami-levy' ? result : describeRamiWrite(result, ADD_BASKET_TOOL.name, args);
+  if (store.id === 'shufersal') {
+    const call = async (name, input) => {
+      try {
+        const reply = await store.callTool(name, input);
+        return reply.isError ? null : parseText(reply);
+      } catch {
+        // A lost reply does not tell us whether the cart changed.
+        return null;
+      }
+    };
+    const { results, storeSummary } = await shufersalBasket(store, checked, { dryRun, call, describe });
+    return { ...summary(store.id, dryRun, results), ...(storeSummary && { storeSummary }) };
   }
 
-  if (store.id === 'shufersal') {
-    // The adapter adds the whole checked list in one request.
-    const result = await store.callTool('add_to_cart', {
-      items: valid.map((c) => (c.sellingMethod === 'BY_WEIGHT' ? { code: c.productId.toUpperCase(), weight_kg: c.quantity } : { code: c.productId.toUpperCase(), quantity: c.quantity })),
-      dry_run: false,
-    });
-    const body = parseText(result);
-    if (result.isError) throw new StoreError(`Shufersal: ${String(typeof body === 'string' ? body : JSON.stringify(body)).slice(0, 500)}`, 'STORE_ERROR');
-    const lines = Array.isArray(body?.lines) ? body.lines : [];
-    const out = [];
-    for (const c of checked) {
-      if (c.status === 'rejected') {
-        out.push(c);
-        continue;
-      }
-      const line = lines.find((l) => String(l.code ?? l.input ?? '').toUpperCase() === c.productId.toUpperCase());
-      // The adapter leaves a product already in the cart untouched; this tool adds to it (units and packs: Shufersal changes weights in its app).
-      if (line?.status === 'already-in-cart' && c.sellingMethod === 'BY_WEIGHT') out.push({ ...describe(c, 'rejected'), code: 'ALREADY_IN_CART', message: `${c.name} is already in the cart; change its weight in the Shufersal app`, cartQuantity: line.cartQuantity });
-      else if (line?.status === 'already-in-cart') out.push(await topUpShufersal(store, c, Number(line.cartQuantity), describe));
-      else if (!line || /^(added|would-add)$/.test(line.status ?? 'added')) out.push({ ...describe(c, 'added'), ...(line?.cartQuantity != null ? { cartQuantity: line.cartQuantity } : {}) });
-      else out.push({ ...describe(c, 'rejected'), code: 'STORE_REJECTED', message: line.status });
-    }
-    // The adapter's summary describes its own step only; after top-ups it would contradict the results ("Added 0 of 1").
-    const toppedUp = lines.some((l) => l.status === 'already-in-cart');
-    return { ...summary(store.id, false, out), ...(body?.summary && !toppedUp ? { storeSummary: body.summary } : {}) };
+  const valid = checked.filter((c) => c.status !== 'rejected');
+  if (dryRun || !valid.length) {
+    const result = summary(store.id, dryRun, checked.map((c) => (c.status === 'rejected' ? c : describe(c, 'would-add'))));
+    return dryRun ? result : describeRamiWrite(result, ADD_BASKET_TOOL.name, args);
   }
 
   // Rami Levy adds the whole checked list with one cart sync.

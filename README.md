@@ -54,7 +54,7 @@ The named volumes preserve the Rami Levy basket, the Shufersal session and produ
 
 The combined server writes one JSON line to stderr for each MCP HTTP request and each incoming stdio request or notification. Match the response's `x-grocery-request-id` to its log entry to diagnose handshake, authorization and tool errors. Set `GROCERY_MCP_REQUEST_LOG=0` in the service environment to turn off these lines and the response header. [Fields and timing](server/README.md#mcp-request-diagnostics)
 
-Rami Levy write acknowledgments report `verification: "unverified"` when a separate checkout read is unavailable. Reuse the original idempotency key and arguments after an interrupted reply. Check the retailer checkout before deciding on a new addition. [Cart verification and retries](server/README.md#rami-levy-cart-retries-and-journal)
+Rami Levy write acknowledgments report `verification: "unverified"` when a separate checkout read is unavailable. Reuse the original idempotency key and arguments after an interrupted reply. If the outcome is unknown, the combined server pauses new changes to that account until an operator checks the full retailer cart against the local copy. [Cart verification and recovery](server/README.md#rami-levy-cart-retries-and-journal)
 
 ## Recipe baskets
 
@@ -164,13 +164,14 @@ RAMI_LEVY_COOKIE='cf_clearance=AbC...; _ga=GA1.1...; other=value'
 - `compare_basket` prices a shopping list in both stores. It checks sizes, counts, grades and percentages, prefers shared barcodes and flags unrequested variants. Repeated lines for the same offer qualify for multi-buy discounts together. Each store's total, the common items and the split are priced separately. With delivery terms, `deliveryPlan` looks for a complete basket that meets each store's minimum, includes fees and respects cart quantity limits. Check its `status` and `optimal` before recommending a plan. [Basket comparison and delivery](server/README.md#compare_basket)
   A generic 1 kg sugar query prefers ordinary white sugar bags over unrequested jars or specialty sugar varieties.
   Baby porridge queries require the product to be cereal intended for infants.
-- `add_basket_to_cart` adds the chosen store's basket to its real cart in one step, with a dry-run preview. Nothing is ordered or paid.
+- `add_basket_to_cart` adds the chosen store's basket to its real cart, with a dry-run preview. Shufersal combines repeated product codes and checks the resulting quantities. If a line is `unverified`, inspect the store cart before making another change. Nothing is ordered or paid.
   In the combined MCP server, Rami Levy additions accept an optional `idempotency_key`. Reuse it for retries of the same request and use a new key for each intentional addition. Cart changes are recorded per account in `grocery.db`, and a result with `CART_SYNC_UNKNOWN` requires checking the store before making another change. See the [cart sync contract](server/README.md#rami-levy-cart-retries-and-journal).
+  While reconciliation is pending, new changes return `CART_RECONCILIATION_REQUIRED`. Reads and previews remain available. See [operator recovery](server/README.md#reconciling-an-unknown-rami-levy-write).
 - `server_info` reports the running version and commit, build time, image tag and the pinned adapter commits. MCP clients also see `0.1.0+<commit>` as the server version, and `/health` includes it.
 - `account_status` checks both store logins live and shows when the Rami Levy token expires. Search and basket results carry `accountWarnings` from a week before expiry, or after a failed login, so the assistant tells you in the conversation.
   In the personal Shufersal pilot, `account_status` can open a first connection in the HTTPS account page. Pass `store` to check one retailer. [Connection status and actions](server/README.md#selected-account-status)
 - `compare_basket` with `source` prices a past order in every store, for example the latest Shufersal order at Rami Levy's prices.
-- `price_history` shows a product's daily prices per store, its usual price, and whether today's promotion is a real discount. Prices are recorded from every search and from a daily check of saved preferences.
+- `price_history` compares the latest observed price with the median of earlier days and reports how many days contributed. Only live observations add to [price history](server/README.md#price_history). Cached results retain their original time. Each explicitly selected store account has a separate history.
 - `list_preferences`, `save_preference` and `remove_preference` keep household products such as "milk = Tnuva 3% 1 L", pinned by barcode, on the server. `compare_basket` can then price "our usual basket". The data lives in the `grocery-data` volume.
 - Each store's own tools are forwarded with a store prefix, such as `shufersal_view_cart` and `rami_levy_add_item`. Carts are separate per store, and no tool checks out or pays.
 

@@ -211,7 +211,50 @@ test('lost store confirmation is recorded as unknown and cannot resend after rec
   assert.equal(row.error, 'CART_SYNC_UNKNOWN');
   assert.doesNotMatch(row.result, /private network response/);
   f.onSend(async (payload) => ({ ok: true, acceptedIds: Object.keys(payload), serverTotal: null }));
-  assert.equal(body(await call(restarted, CLEAR)).ok, true, 'a new operation can run once the executor is done');
+  assert.equal(code(await call(restarted, CLEAR)), 'CART_RECONCILIATION_REQUIRED');
+  assert.equal(f.invocations.length, 1);
+});
+
+test('uncertainty blocks every new mutation before lookup across actors and sessions, with reads and previews still available', async t => {
+  const f = await fixture(t);
+  const original = await f.connect();
+  const args = { store: 'rami-levy', items: [item], idempotency_key: 'lost-key' };
+  f.onSend(async () => { throw new Error('lost response'); });
+  const lost = await call(original, BASKET, args);
+  assert.equal(code(lost), 'CART_SYNC_UNKNOWN');
+  assert.equal(body(lost).results[0].productId, item.productId);
+  const searches = f.transportCalls.length;
+  const restart = await f.connect({ database: f.db2 });
+  const shopper = await f.connect({ userId: 'other' });
+  assert.deepEqual(await call(restart, BASKET, args), lost);
+  const other = body(await call(shopper, BASKET, args));
+  assert.deepEqual(Object.keys(other), ['error']);
+  assert.equal(other.error.code, 'CART_SYNC_UNKNOWN');
+  assert.equal(code(await call(shopper, BASKET, { ...args, items: [{ ...item, quantity: 2 }] })), 'IDEMPOTENCY_KEY_CONFLICT');
+  const denied = await call(await f.connect({ readOnly: true }), BASKET, args);
+  assert.equal(denied.isError, true);
+  assert.doesNotMatch(JSON.stringify(denied), /CART_SYNC_UNKNOWN|productId/);
+  for (const [tool, input] of [
+    [ADD, item], [ADD, added('new')], [BATCH, { items: [item] }], [REORDER, {}],
+    [REMOVE, { productId: '42' }], [CLEAR, {}], [BASKET, { ...args, idempotency_key: 'new' }],
+    [BASKET, { store: args.store, items: args.items }],
+  ]) {
+    const blocked = body(await call(shopper, tool, input));
+    assert.equal(blocked.error.code, 'CART_RECONCILIATION_REQUIRED', tool);
+    assert.equal(blocked.error.retryable, false);
+  }
+  assert.equal(f.transportCalls.length, searches);
+  assert.equal(body(await call(restart, VIEW)).scope, 'local only');
+  assert.equal(body(await call(restart, BASKET, { ...args, dry_run: true })).results[0].status, 'would-add');
+  assert.equal(f.invocations.length, 1);
+  assert.equal(f.db.prepare('SELECT count(*) n FROM cart_syncs').get().n, 1);
+
+  f.db2.prepare('INSERT INTO store_accounts (id, store, owner_user_id, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)')
+    .run('other-cart', 'rami-levy', f.owner.id, 'environment', '2026-01-01', '2026-01-01');
+  const separate = await f.connect({ database: f.db2, store: { ...f.store, storeAccountId: 'other-cart' } });
+  f.onSend(async payload => ({ ok: true, acceptedIds: Object.keys(payload), serverTotal: 6 }));
+  assert.equal(body(await call(separate, ADD, added('lost-key'))).ok, true);
+  assert.equal(f.invocations.length, 2);
 });
 
 test('timing out the MCP caller keeps the real execution and account lock alive', async (t) => {
@@ -272,7 +315,8 @@ test('a live executor in another process holds its account until exit, and an ab
   assert.equal(code(await call(c, ADD, added('crash'))), 'CART_SYNC_UNKNOWN');
   assert.equal(f.invocations.length, 0);
   assert.equal(f.db.prepare("SELECT status FROM cart_syncs WHERE idempotency_key = 'crash'").get().status, 'unknown');
-  assert.equal(body(await call(c, ADD, added('after-crash'))).ok, true);
+  assert.equal(code(await call(c, ADD, added('after-crash'))), 'CART_RECONCILIATION_REQUIRED');
+  assert.equal(f.invocations.length, 0);
 });
 
 test('partial, confirmed rejection, no-op, unkeyed and direct writes record their outcomes', async (t) => {
@@ -345,6 +389,7 @@ test('failure to persist the result leaves the key reserved after the store conf
   assert.equal(f.local.get(f.account.id).get('42'), 1);
   assert.equal(f.db.prepare("SELECT status FROM cart_syncs WHERE idempotency_key = 'persistence-error'").get().status, 'in_progress');
   assert.equal(code(await call(await f.connect({ database: f.db2 }), ADD, added('persistence-error'))), 'CART_SYNC_UNKNOWN');
+  assert.equal(code(await call(c, REMOVE, { productId: '42' })), 'CART_RECONCILIATION_REQUIRED');
   assert.equal(f.invocations.length, 1);
 });
 

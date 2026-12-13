@@ -53,7 +53,10 @@ test('Shufersal checks every product the same way in a dry run, before anything 
 test('Shufersal sends only checked items, in one bulk call', async () => {
   const cache = new SearchCache();
   await seed(cache, 'shufersal', 'חלב', [product('shufersal', 'P_7290102398065'), product('shufersal', 'P_4131074')]);
-  const store = fakeStore('shufersal', { respond: () => text({ summary: 'Added 1 of 2.', lines: [{ code: 'P_7290102398065', status: 'added' }, { code: 'P_4131074', status: 'unavailable' }] }) });
+  const store = fakeStore('shufersal', { respond: () => text({
+    summary: 'private adapter details', counts: { complete: false, added: 1, requestedLines: 2 },
+    lines: [{ code: 'P_7290102398065', status: 'added', cartQuantity: 2 }, { input: 'P_4131074', status: 'out-of-stock' }],
+  }) });
   const out = await addBasketToCart([store], { store: 'shufersal', items: [{ productId: 'P_7290102398065', quantity: 2 }, { productId: 'P_4131074' }, { productId: 'P_9' }] }, { cache });
 
   assert.deepEqual(store.calls.map(([tool, args]) => [tool, args.items.map((i) => i.code), args.dry_run]), [['add_to_cart', ['P_7290102398065', 'P_4131074'], false]]);
@@ -61,7 +64,9 @@ test('Shufersal sends only checked items, in one bulk call', async () => {
   assert.deepEqual([out.added, out.complete, out.storeSummary], [1, false, 'Added 1 of 2.']);
 
   const failing = fakeStore('shufersal', { respond: () => ({ isError: true, ...text('not signed in') }) });
-  await assert.rejects(addBasketToCart([failing], { store: 'shufersal', items: [{ productId: 'P_7290102398065' }] }, { cache }), (e) => e.code === 'STORE_ERROR' && /not signed in/.test(e.message));
+  const unknown = await addBasketToCart([failing], { store: 'shufersal', items: [{ productId: 'P_7290102398065' }] }, { cache });
+  assert.deepEqual([unknown.results[0].status, unknown.accepted, unknown.complete], ['unverified', 0, false]);
+  assert.doesNotMatch(JSON.stringify(unknown), /not signed in/);
   const unreachable = fakeStore('shufersal', { searchFails: true });
   const down = await addBasketToCart([unreachable], { store: 'shufersal', dry_run: true, items: [{ productId: 'P_5' }] }, { cache: new SearchCache() });
   assert.equal(down.results[0].code, 'STORE_UNAVAILABLE');
@@ -78,7 +83,9 @@ test('Shufersal keeps six remotely read cart positions, pack quantities and chec
     assert.equal(tool, 'add_to_cart');
     remote = { products: args.items.map(({ code, quantity }) => ({ code, quantity })),
       subtotal: 90.90, discounts: 1, deliveryFee: 35.90, total: 126.80 };
-    return text({ lines: remote.products.map(({ code }) => ({ code, status: 'added' })) });
+    return text({ lines: remote.products.map(({ code, quantity }, i) => ({
+      code, status: 'added', cartQuantity: quantity, ...(i === 0 ? { sellingMethod: 'BY_PACKAGE' } : {}),
+    })) });
   } });
   const added = await addBasketToCart([store], { store: 'shufersal', items: codes.map((productId, i) => ({
     productId, quantity: i === 0 ? 2 : 1,
@@ -102,8 +109,8 @@ test('Shufersal raises a product already in the cart instead of reporting it add
   const out = await addBasketToCart([store], { store: 'shufersal', items: [{ productId: 'P_4131074', quantity: 2 }, { productId: 'P_7290102398065', quantity: 2 }, { productId: 'P_5' }] }, { cache });
 
   assert.deepEqual(store.calls.slice(1), [['set_quantity', { code: 'P_4131074', quantity: 3 }], ['set_quantity', { code: 'P_5', quantity: 3 }]], 'over the limit is never sent');
-  assert.deepEqual(out.results.map((r) => [r.status, r.code, r.cartQuantity]), [['added', undefined, 3], ['rejected', 'INVALID_QUANTITY', 29], ['rejected', 'STORE_REJECTED', 2]]);
-  assert.deepEqual([out.added, out.complete], [1, false]);
+  assert.deepEqual(out.results.map((r) => [r.status, r.code, r.cartQuantity]), [['added', undefined, 3], ['rejected', 'INVALID_QUANTITY', 29], ['unverified', 'CART_UNVERIFIED', 2]]);
+  assert.deepEqual([out.added, out.accepted, out.rejected, out.unverified, out.complete], [1, 1, 1, 1, false]);
   assert.equal(out.storeSummary, undefined, 'GROC-014: no adapter summary that contradicts the top-ups');
 });
 
@@ -187,7 +194,10 @@ test('Shufersal weighed products are sent as weight_kg in 0.5 kg steps, packs as
     product('shufersal', 'P_964775', { name: 'בננה', priceBasis: 'kg', soldByWeight: true, sellingMethod: 'BY_WEIGHT' }),
     product('shufersal', 'P_7296073440314', { name: 'עגבניה ארוזה', priceBasis: 'package', soldByWeight: true, sellingMethod: 'BY_PACKAGE' }),
   ]);
-  const store = fakeStore('shufersal', { respond: (tool, args) => text({ lines: args.items.map((i) => ({ code: i.code, status: 'added' })) }) });
+  const store = fakeStore('shufersal', { respond: (tool, args) => text({ lines: args.items.map(i => ({
+    code: i.code, status: 'added', quantity: i.quantity ?? 1, cartQuantity: i.weight_kg ?? i.quantity,
+    ...(i.weight_kg ? { sellingMethod: 'BY_WEIGHT', weightKg: i.weight_kg } : { sellingMethod: 'BY_PACKAGE' }),
+  })) }) });
   const out = await addBasketToCart([store], { store: 'shufersal', items: [
     { productId: 'P_964775', quantity: 1.5 }, { productId: 'P_7296073440314', quantity: 2 }, { productId: 'P_964775', quantity: 1.2 }, { productId: 'P_7296073440314', quantity: 0.5 },
   ] }, { cache });
@@ -216,7 +226,8 @@ test('GROC-017: a Shufersal pack already in the cart is raised by whole packs; a
   const store = fakeStore('shufersal', { respond: (tool, args) => {
     if (tool === 'add_to_cart') return text({ lines: args.items.map((i) => ({ code: i.code, status: 'already-in-cart', cartQuantity: cart[i.code] })) });
     cart[args.code] = args.quantity;
-    return text({ products: Object.entries(cart).map(([code, quantity]) => ({ code, quantity })) });
+    return text({ products: Object.entries(cart).map(([code, quantity]) => ({ code, quantity,
+      sellingMethod: code === 'P_7296073440314' ? 'BY_PACKAGE' : 'BY_WEIGHT' })) });
   } });
   const out = await addBasketToCart([store], { store: 'shufersal', items: [{ productId: 'P_7296073440314', quantity: 1 }, { productId: 'P_964775', quantity: 1 }] }, { cache });
   assert.deepEqual(store.calls.slice(1), [['set_quantity', { code: 'P_7296073440314', quantity: 3 }]]);
