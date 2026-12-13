@@ -34,6 +34,25 @@ export const REGISTRATION_PROTECTION_GUARDS = ['public_registration_limits', 'pu
     BEGIN SELECT RAISE(ABORT, 'GROCERY_CENTRAL_WRITES_LOCKED'); END` };
   }));
 
+// Keep the write guard in SQLite too. An older journal can still reserve an
+// in_progress row, but must never do so with an unresolved full replacement.
+export const CART_RECONCILIATION_GUARDS = [
+  ...['INSERT', 'UPDATE OF status'].map(event => {
+    const name = 'cart_reconciliation_' + event.split(' ')[0].toLowerCase();
+    return { name, sql: `CREATE TRIGGER ${name} AFTER ${event} ON cart_syncs
+      WHEN NEW.status = 'unknown'
+      BEGIN
+        INSERT INTO cart_reconciliations (operation_id, store_account_id) VALUES (NEW.id, NEW.store_account_id)
+          ON CONFLICT(operation_id) DO NOTHING;
+      END` };
+  }),
+  { name: 'cart_reconciliation_guard', sql: `CREATE TRIGGER cart_reconciliation_guard BEFORE INSERT ON cart_syncs
+    WHEN NEW.status = 'in_progress' AND EXISTS (
+      SELECT 1 FROM cart_reconciliations WHERE store_account_id = NEW.store_account_id AND resolved_at IS NULL
+    )
+    BEGIN SELECT RAISE(ABORT, 'CART_RECONCILIATION_REQUIRED'); END` },
+];
+
 export const MIGRATIONS = [
   {
     version: 1,
@@ -277,6 +296,37 @@ export const MIGRATIONS = [
       ALTER TABLE public_registrations ADD COLUMN confirmation_link_hash TEXT;
       ALTER TABLE public_registrations ADD COLUMN attempt_id TEXT;
       CREATE UNIQUE INDEX public_registration_link ON public_registrations (confirmation_link_hash) WHERE confirmation_link_hash IS NOT NULL;
+    `,
+  },
+  {
+    version: 10,
+    name: 'account reconciliation after an uncertain cart replacement',
+    sql: `
+      ALTER TABLE cart_syncs ADD COLUMN cart_context TEXT;
+      CREATE TABLE cart_reconciliations (
+        operation_id TEXT PRIMARY KEY NOT NULL REFERENCES cart_syncs(id) ON DELETE CASCADE,
+        store_account_id TEXT NOT NULL REFERENCES store_accounts(id) ON DELETE CASCADE,
+        resolved_at TEXT
+      );
+      CREATE INDEX cart_reconciliation_pending ON cart_reconciliations(store_account_id) WHERE resolved_at IS NULL;
+
+      -- An older acknowledgment alone is insufficient. Only a later verified
+      -- full write can establish a new baseline for that account.
+      WITH latest AS (
+        SELECT store_account_id, max(rowid) AS last_unknown FROM cart_syncs WHERE status = 'unknown' GROUP BY store_account_id
+      ), later AS (
+        SELECT s.store_account_id, CASE WHEN json_valid(s.result)
+          THEN json_extract(s.result, '$.response.content[0].text') END AS body
+        FROM cart_syncs s JOIN latest l ON l.store_account_id = s.store_account_id
+        WHERE s.rowid > l.last_unknown AND s.status = 'completed'
+      )
+      INSERT INTO cart_reconciliations(operation_id, store_account_id)
+      SELECT s.id, s.store_account_id FROM cart_syncs s JOIN latest l ON s.rowid = l.last_unknown
+      WHERE NOT EXISTS (
+        SELECT 1 FROM later WHERE later.store_account_id = s.store_account_id AND CASE WHEN json_valid(body)
+          THEN json_extract(body, '$.verification') = 'verified' AND json_type(body, '$.complete') = 'true' END
+      );
+      ${CART_RECONCILIATION_GUARDS.map(({ sql }) => sql + ';').join('\n')}
     `,
   },
 ];
