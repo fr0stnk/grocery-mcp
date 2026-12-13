@@ -265,7 +265,8 @@ export function createPiStoreBindings({ db, file, stores, vault, env = process.e
           const [store] = makeStores(childEnv);
           store.storeAccountId = binding.id;
           store.cwd = folder;
-          store.cacheKey = `account:${binding.id}:${currentRevision}`;
+          store.cacheKey = digest(JSON.stringify([binding.revision, store.cacheKey, currentRevision]));
+          store.historyScope = binding.revision;
           if (scratch) {
             store.quiet = true;
             store.hiddenTools = new Set(['login']);

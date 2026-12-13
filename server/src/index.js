@@ -193,7 +193,11 @@ try {
       csrfSecret: process.env.GROCERY_MASTER_KEY ? crypto.createHmac('sha256', process.env.GROCERY_MASTER_KEY).update('grocery account page csrf v1').digest() : null,
       onSessionChange: (storeId) => {
         applySession(storeId, { disconnected: true });
-        void stores.find((s) => s.id === storeId)?.close();
+        const store = stores.find((s) => s.id === storeId);
+        if (store) {
+          store.cacheKey = crypto.randomUUID();
+          void store.close();
+        }
         log(`${storeId}: login changed on the account page; the adapter restarts on its next call`);
       },
     });
@@ -202,7 +206,7 @@ try {
   if (routeSentinel || guardedSource) throw error;
   log(`database unavailable, using the preferences and price files: ${error.message}`);
 }
-if (history) recordSearchesWith((items) => history.record(items));
+if (history) recordSearchesWith((items, observation) => history.record(items, observation));
 
 // Start the adapters before serving, so their tools and instructions are
 // known. A store that fails here is retried on its next use.

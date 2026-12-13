@@ -5,6 +5,7 @@ import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprot
 import { AccountMonitor, ACCOUNT_TOOL } from './accounts.js';
 import { buildInstructions, createGroceryServer, forwardedTools } from './app.js';
 import { BASKET_TOOL } from './basket.js';
+import { catalogLookup, LOOKUP_VERSION, lookupScope, peerCacheKey, remoteSearch } from './catalog-lookup.js';
 import { MAX_QUERY } from './catalog-rpc.js';
 import { STORE_DEFS } from './config.js';
 import { cartErrorResult } from './db/cart-syncs.js';
@@ -15,7 +16,6 @@ import { PRICE_HISTORY_TOOL } from './history.js';
 import { StoreError } from './normalize.js';
 import { ADD_BASKET_TOOL } from './order.js';
 import { cartJson } from './rami-cart.js';
-import { searchStore } from './search.js';
 import { createSentinelStoreRouter } from './sentinel-store-routing.js';
 import { FULL_VERSION } from './version.js';
 
@@ -69,7 +69,7 @@ export function createPiPeerDispatcher({ db, stores, members, cartJournal, cartE
     for (const s of stores) {
       const a = ownScope.find(a => a.store === s.id && a.id === s.storeAccountId);
       const projected = request.scope.find(p => p?.id === a?.id && p?.store === s.id);
-      if (a && projected) grants.set(s.id, { ...a, write: !readOnly && a.write && projected.write === true });
+      if (a && projected) grants.set(s.id, { ...a, write: !readOnly && a.write && projected.write === true, lookupScope: lookupScope(s) });
     }
     const allowed = stores.filter(s => grants.has(s.id));
     const tools = [];
@@ -91,7 +91,7 @@ export function createPiPeerDispatcher({ db, stores, members, cartJournal, cartE
       if (!s) throw denied();
       if (request.op === 'delivery') return delivery(s.id);
       if (typeof request.query !== 'string' || !request.query.trim() || request.query.length > MAX_QUERY) throw invalid();
-      return (await searchStore(s, request.query)).value;
+      return catalogLookup(s, request);
     }
     if (request.op !== 'call') throw invalid();
     const params = requestParams(request);
@@ -118,9 +118,9 @@ function rejectStores(params, scope) {
 }
 
 function catalogStores(scope, send, connected) {
-  return scope.map(({ id, store }) => ({
-    id: store, label: STORE_DEFS[store].label, cacheKey: 'peer:' + id, client: connected, tools: [],
-    search: { maxLimit: 20, run: ({ query }) => send('lookup', { store, query }) },
+  return scope.map(({ id, store, lookupScope }) => ({
+    id: store, label: STORE_DEFS[store].label, cacheKey: peerCacheKey({ id, store, lookupScope }), client: connected, tools: [],
+    search: remoteSearch(query => send('lookup', { store, query, lookupVersion: LOOKUP_VERSION, lookupScope })),
     callTool: (name, args) => {
       const prefix = STORE_DEFS[store].toolPrefix;
       return send('call', { params: { name: name.startsWith(prefix) ? name : prefix + name, arguments: args } });

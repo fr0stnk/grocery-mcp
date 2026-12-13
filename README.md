@@ -170,7 +170,7 @@ RAMI_LEVY_COOKIE='cf_clearance=AbC...; _ga=GA1.1...; other=value'
 - `account_status` checks both store logins live and shows when the Rami Levy token expires. Search and basket results carry `accountWarnings` from a week before expiry, or after a failed login, so the assistant tells you in the conversation.
   In the personal Shufersal pilot, `account_status` can open a first connection in the HTTPS account page. Pass `store` to check one retailer. [Connection status and actions](server/README.md#selected-account-status)
 - `compare_basket` with `source` prices a past order in every store, for example the latest Shufersal order at Rami Levy's prices.
-- `price_history` shows a product's daily prices per store, its usual price, and whether today's promotion is a real discount. Prices are recorded from every search and from a daily check of saved preferences.
+- `price_history` compares the latest observed price with the median of earlier days and reports how many days contributed. Only live observations add to [price history](server/README.md#price_history). Cached results retain their original time. Each explicitly selected store account has a separate history.
 - `list_preferences`, `save_preference` and `remove_preference` keep household products such as "milk = Tnuva 3% 1 L", pinned by barcode, on the server. `compare_basket` can then price "our usual basket". The data lives in the `grocery-data` volume.
 - Each store's own tools are forwarded with a store prefix, such as `shufersal_view_cart` and `rami_levy_add_item`. Carts are separate per store, and no tool checks out or pays.
 

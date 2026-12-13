@@ -144,12 +144,14 @@ A past Shufersal order shows a single delivery line and no service fee, so none 
 
 How a product's price changed, per store. Give a `barcode` (every store), a `store` with a `productId`, or a saved `preference`. `days` sets the period: 90 by default, at most 365.
 
-For each store's product the tool returns the daily `series` and `current` price (with any promotion), plus:
-- `lowest` and `highest`, with their days;
-- `usualPrice`, the median before the latest day, and `vsUsual`, today's price minus it. A promotion with `vsUsual` at 0 or above is not a real discount;
-- `isLowestSeen` and `change30Days`.
+For each product the tool returns the daily `series`, `daysSeen`, the `lowest` and `highest` prices with their dates, and the latest observation as `current`. It marks `current` as stale when the latest day precedes today.
 
-Prices are recorded in the `prices` table of the database: one row per store, product and day, kept for 400 days. Every fresh search result is recorded, from any tool and any client. The HTTP server also searches every saved preference once a day, so the products the household buys build a history without anyone searching for them. A product that was never searched has no history yet.
+- `usualDays` counts observed days before the latest one. With at least one earlier day, `usualPrice` is their median. For an even count, average the two middle prices and round half an agora up. `vsUsual` subtracts that displayed median from the latest price. For example, earlier prices of ₪6 and ₪14 give a median of ₪10 and a difference of +₪1 at ₪11. A short history provides little evidence for judging a promotion.
+- `isLowestSeen` compares the latest price with the recorded minimum. `change30Days` compares it with the most recent observation at least 30 days earlier, when available.
+
+The `prices` table retains the latest live observation per catalog, product and Israeli calendar day for 400 days. Redisplaying an observation, including after midnight, leaves its original day and time unchanged. The HTTP preference tracker also searches saved preferences once a day when enabled.
+
+Explicitly selected accounts keep separate histories across sign-ins. This applies to product IDs, barcodes and saved preferences. Existing shared history stays in the shared catalog. The daily series for one account can include different branches if that account changes branch. The cache separates current sessions and branches.
 
 ### `add_basket_to_cart`
 
@@ -238,7 +240,7 @@ MCP cannot message a user outside a conversation. For a daily check, a client's 
 
 ### Search cache
 
-`search_all_stores` and `compare_basket` share an in-memory cache (`src/cache.js`), keyed by store, Rami Levy branch and query:
+`search_all_stores` and `compare_basket` share an in-memory cache (`src/cache.js`). Each key includes the store and query, with a separate context for the configured branch or selected account and session.
 
 - Each store is asked for a fixed batch of up to 20 results, so a cached search serves any `limit`.
 - Results are reused for 15 minutes, an empty result for only 1 minute: a store under load answers some searches with nothing, and that must not hide its products for long.
@@ -246,7 +248,9 @@ MCP cannot message a user outside a conversation. For a daily check, a client's 
 - When Shufersal's direct search fails (a timeout or an expired session) and the adapter's search then finds nothing either, that is a store error, not an empty catalog.
 - Concurrent identical searches share one fetch, and each store runs at most 4 searches at once.
 - Carts, orders and status are never cached.
-- Each store's status includes `fetchedAt`, plus `cached: true` when the result came from the cache.
+- `fetchedAt` is the original observation time. A cache hit at any level sets `cached: true` and preserves the remaining lifetime. Stale observations stay stale until a new observation arrives. A basket reports the oldest observation time among its searches, including retries.
+- Product checks use the newest fresh observation in the same catalog, whether it came from a name or barcode query. Conflicting observations at the same time require another lookup.
+- Versioned catalog lookups request `lookupVersion: 1`, or the `X-Grocery-Lookup-Version: 1` header for batches. They return `value`, `fetchedAt`, `cached` and `stale`. Older callers still receive arrays. A reader receiving an array or an invalid time reports `stale: true` and `fetchedAt: null`, skips recording and requests a new observation on the next search.
 
 ### Language
 
@@ -604,6 +608,7 @@ npm run lint       # ESLint
 
 The tests use stand-in adapters from `test/fixtures/`, so they need no credentials or network access:
 
+- `catalog-observations.test.js` and `history.test.js` cover observations across midnight, cache refills and failures, compatible lookup formats, conflicting prices, isolated account histories and median rounding.
 - `normalize.test.js` covers size, price, barcode and promotion parsing, both stores' result shapes, weighed items, error reporting, sorting and barcode grouping. The cases come from live search results.
 - `http.test.js` runs the server in HTTP mode with stdin closed. It also checks catalog search against a local stand-in for the catalog API, including the store and User-Agent sent and the barcode pairing. It covers listing tools and annotations, search, two clients sharing one store process, 404, 405, 400 and a foreign `Host` header, and read-only mode.
 - `shufersal-search.test.js` covers cookie matching (domain, path, expiry, secure), the direct search against a local stand-in, raw result mapping, promotion parsing, Rami Levy branch stock, and falling back to the adapter.
@@ -641,6 +646,7 @@ The tests use stand-in adapters from `test/fixtures/`, so they need no credentia
 | `src/history.js` | Price history: SQLite recording, `price_history` and the daily preference tracker |
 | `src/version.js` | Version from `package.json`, and build info: commit, build date, image tag and upstream commits |
 | `src/cache.js` | Search cache with stale fallback, and the per-store concurrency limiter |
+| `src/catalog-lookup.js` | Versioned lookups, cache contexts and public error handling |
 | `src/normalize.js` | Converts each store's results to the shared shape, and parses sizes, prices, barcodes and promotions |
 | `src/shufersal-search.js` | Direct Shufersal search with the adapter's saved session, read-only |
 | `src/rami-catalog.js` | Client for Rami Levy's public catalog search |

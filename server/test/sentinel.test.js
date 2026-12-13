@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { LOOKUP_HEADER, LOOKUP_VERSION } from '../src/catalog-lookup.js';
 import { CATALOG_PATH, createCatalogClient, listenPort, tailnetAddress, validBatch } from '../src/catalog-rpc.js';
 import { openDatabase } from '../src/db/database.js';
 import { createPiOperations, startPiGateway } from '../src/pi-gateway.js';
@@ -59,6 +60,11 @@ test('Pi proxy restricts fallback tools and publishes sanitized account health',
     },
   });
   assert.equal((await local.lookup(known))[0].productId, 'P_1');
+  const hit = await local.lookup(known, LOOKUP_VERSION);
+  assert.equal(hit.value[0].productId, 'P_1');
+  assert.equal(hit.cached, false);
+  assert.equal(hit.stale, false);
+  assert.ok(Number.isFinite(Date.parse(hit.fetchedAt)));
   assert.deepEqual(await local.accounts(), {
     stores: { shufersal: { state: 'ok', loggedIn: true }, 'rami-levy': { state: 'rejected', loggedIn: false } },
     warnings: ['rami-levy login requires attention on Pi'],
@@ -75,8 +81,9 @@ test('gateway validates the real peer, bounds requests and isolates failed store
   let calls = 0;
   const operations = {
     health: () => ({ upstream: true }),
-    lookup: async ({ query }) => {
+    lookup: async ({ query }, version) => {
       ++calls;
+      if (query === 'fixture') return version === LOOKUP_VERSION ? { value: [], cached: false } : [];
       if (query === 'slow') return new Promise(resolve => setTimeout(resolve, 200));
       throw new Error('sensitive upstream error');
     },
@@ -96,6 +103,9 @@ test('gateway validates the real peer, bounds requests and isolates failed store
   ]);
   assert.equal((await post([{ ...known, query: 'slow' }])).status, 504);
   assert.equal(calls, 2);
+  const lookup = { ...known, query: 'fixture' };
+  assert.deepEqual(await (await post([lookup])).json(), [{ ok: true, value: [] }]);
+  assert.deepEqual(await createCatalogClient(url).request(lookup), { value: [], cached: false });
 
   const denied = await startPiGateway({ host: HOST, port: 0, peer: '127.0.0.2', operations });
   t.after(() => close(denied));
@@ -103,14 +113,15 @@ test('gateway validates the real peer, bounds requests and isolates failed store
     method: 'POST', headers: { ...headers, 'x-forwarded-for': '127.0.0.2' }, body: JSON.stringify([known]),
   });
   assert.equal(res.status, 403);
-  assert.equal(calls, 2);
+  assert.equal(calls, 4);
 });
 
 test('Sentinel exposes six read tools, keeps local prices offline and reconnects', async t => {
   const file = path.join(await temporary(t), 'grocery.db');
   let reachable = true;
   const batches = [];
-  const catalog = createCatalogClient('http://unused.test', { fetcher: async (_url, { body }) => {
+  const catalog = createCatalogClient('http://unused.test', { fetcher: async (_url, { body, headers }) => {
+    assert.equal(headers[LOOKUP_HEADER], String(LOOKUP_VERSION));
     const ops = JSON.parse(body);
     batches.push(ops);
     if (!reachable) throw new Error('network down');
@@ -118,7 +129,9 @@ test('Sentinel exposes six read tools, keeps local prices offline and reconnects
       health: { upstream: true, version: 'test', commit: 'sha' },
       accounts: { stores: { shufersal: { state: 'ok' } }, warnings: [] },
       delivery: { fee: 35.9, source: 'site', minimumOrder: null },
-      lookup: [{ store, productId: 'fixture', name: query, price: 7, priceBasis: 'unit', barcode: '7290004131074' }],
+      lookup: query === 'legacy' ? [{ store, productId: 'legacy', name: query, price: 17 }] :
+        { value: [{ store, productId: 'fixture', name: query, price: 7, priceBasis: 'unit', barcode: '7290004131074' }],
+          fetchedAt: new Date().toISOString(), cached: false, stale: false },
     }[kind] })));
   } });
   const mcp = await startSentinel({ port: 0, file, catalog });
@@ -150,6 +163,11 @@ test('Sentinel exposes six read tools, keeps local prices offline and reconnects
   const historyArgs = { store: 'shufersal', productId: 'fixture' };
   const before = await data('price_history', historyArgs);
   assert.match(JSON.stringify(before), /7290004131074/);
+  const legacy = await data('search_all_stores', { query: 'legacy', stores: ['shufersal'] });
+  assert.equal(legacy.results.length, 1);
+  assert.equal(legacy.stores.shufersal.stale, true);
+  assert.equal(legacy.stores.shufersal.fetchedAt, null);
+  assert.deepEqual((await data('price_history', { ...historyArgs, productId: 'legacy' })).products, []);
 
   reachable = false;
   const down = await (await fetch(url + '/health')).json();
