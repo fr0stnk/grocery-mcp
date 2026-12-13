@@ -10,6 +10,8 @@ import { recordAudit, storeAccountsFor } from './db/people.js';
 import { DbPreferenceStore } from './db/preferences.js';
 import { createStoreSelections } from './db/store-access.js';
 import { PRICE_HISTORY_TOOL } from './history.js';
+import { cartChangeTools, isCartChange, runCartChange } from './cart-changes.js';
+import { APPROVED_CART_OPERATION } from './cart-change-checks.js';
 import { StoreError } from './normalize.js';
 import { ADD_BASKET_TOOL } from './order.js';
 import { cartJson } from './rami-cart.js';
@@ -54,7 +56,7 @@ function basketWriteTool(accounts) {
   } };
 }
 
-export function createSentinelStoreRouter({ db, history, requestPi, accountOrigin = null, personalShufersal = false, now = Date.now }) {
+export function createSentinelStoreRouter({ db, history, requestPi, accountOrigin = null, personalShufersal = false, now = Date.now, cartChanges }) {
   const selections = createStoreSelections(db);
   const active = db.prepare('SELECT 1 FROM users WHERE id = ? AND disabled_at IS NULL');
 
@@ -200,14 +202,20 @@ export function createSentinelStoreRouter({ db, history, requestPi, accountOrigi
   async function describe(principal, bindings) {
     if (!bindings.length) return [];
     const id = bindings.length === 1 ? bindings[0].id : undefined;
-    const descriptor = await send('list', { principal, bindings }, id);
+    const descriptor = await send('list', { principal, bindings, ...(cartChanges && { cartChangeVersion: 1 }) }, id);
     requireRoutingVersion(descriptor?.routingVersion, id);
     if (!Array.isArray(descriptor.accounts) || descriptor.accounts.length !== bindings.length) throw routeError('ACCOUNT_PROTOCOL_MISMATCH', id);
-    return bindings.map(account => {
+    const entries = bindings.map(account => {
       const row = descriptor.accounts.find(entry => entry?.binding?.id === account.id);
       if (!row || checkBinding(row.binding).revision !== account.revision) throw routeError('ACCOUNT_BINDING_MISMATCH', account.id);
       return { account, tools: row.tools ?? [], error: row.error, catalog: row.catalog === true, lookupScope: row.lookupScope };
     });
+    if (cartChanges) for (const entry of entries) {
+      const source = descriptor.accounts.find(row => row.binding.id === entry.account.id);
+      entry.generation = source.cartGeneration;
+      entry.lookupScope = source.lookupScope;
+    }
+    return entries;
   }
 
   async function select(principal, args) {
@@ -294,9 +302,93 @@ export function createSentinelStoreRouter({ db, history, requestPi, accountOrigi
     });
   }
 
+  function cartAccess(principal, id, trackDispatch) {
+    const selected = selections.list(principal.userId).find(choice => choice.id === id);
+    if (!selected) throw routeError('FORBIDDEN');
+    const account = current(principal, selected.store, [], id);
+    if (!account?.explicit) throw routeError('FORBIDDEN');
+    const verify = (write = false) => {
+      const fresh = verifyCurrent(principal, account, [], write);
+      if (!active.get(fresh.ownerId)) throw routeError('FORBIDDEN');
+      const grant = rights(principal).find(row => row.id === id);
+      if (!['environment', 'connected', 'expiring'].includes(grant?.status)) throw routeError('ACCOUNT_RECONNECT_REQUIRED');
+      return fresh;
+    };
+    verify();
+    let generation;
+    return {
+      account, verify,
+      async describe() {
+        const [entry] = await describe(principal, [verify()]);
+        generation = entry.generation;
+        return { ...entry, account: verify() };
+      },
+      compare: (items, lookupScope) => local(principal, [{ ...verify(), lookupScope }], []).call({
+        name: BASKET_TOOL.name, arguments: { stores: [account.store], items },
+      }),
+      async call(name, args) {
+        const write = name === ADD_BASKET_TOOL.name;
+        if (!generation || (write ? args.dry_run !== true : !routedRead(account.store, name))) throw routeError('FORBIDDEN');
+        const response = await forward(principal, account, [], { name, arguments: args, cartGeneration: generation }, id, write);
+        verify(write);
+        return response;
+      },
+      async apply({ baseline, expected, items, subtotalAgorot }, expires) {
+        const fresh = verify(true);
+        if (!generation || fresh.store !== 'shufersal') throw routeError('FORBIDDEN');
+        // An older router must reject the operation before it can dispatch a write.
+        // The final access check or journal update can fail even after a successful write.
+        trackDispatch(true);
+        let response;
+        try {
+          response = await send(APPROVED_CART_OPERATION, {
+            principal, bindings: [fresh], accountId: id, expectedAccountId: id,
+            params: { name: ADD_BASKET_TOOL.name, cartGeneration: generation,
+              arguments: { store: 'shufersal', dry_run: false, items },
+              approval: { baseline, expected, expires, subtotalAgorot } },
+          }, id, { unavailable: 'CART_SYNC_UNCONFIRMED' });
+        } catch (error) {
+          if (error?.code === 'CART_CHANGE_NOT_SENT') trackDispatch(false);
+          throw error;
+        }
+        if (response?.outcome === 'not_sent') trackDispatch(false);
+        verify(true);
+        return response;
+      },
+    };
+  }
+
   return async (principal, params) => {
     const name = params?.name;
     const args = params?.arguments;
+    if (cartChanges && isCartChange(name)) {
+      const started = Date.now();
+      let outcome = 'rejected';
+      let delivery = 'rpc_error';
+      const access = (actor, id) => cartAccess(actor, id, possibleWrite => {
+        outcome = possibleWrite ? 'unknown' : 'rejected';
+      });
+      try {
+        const answer = await runCartChange({ name, args, principal, journal: cartChanges, access, now });
+        if (answer.isError) {
+          delivery = 'tool_error';
+          return answer;
+        }
+        const reply = result(answer);
+        outcome = answer.state;
+        delivery = 'ok';
+        return reply;
+      } catch (error) {
+        if (['FORBIDDEN', 'INVALID_ARGUMENT', 'ACCOUNT_SELECTION_CHANGED', 'ACCOUNT_BINDING_MISMATCH', 'ACCOUNT_RECONNECT_REQUIRED'].includes(error.code)) {
+          throw routeError(error.code);
+        }
+        throw routeError('ACCOUNT_UNAVAILABLE');
+      } finally {
+        try { recordAudit(db, { userId: principal.userId, tool: name, outcome, durationMs: Date.now() - started,
+          details: JSON.stringify({ delivery }) }); }
+        catch { /* The persisted outcome remains authoritative. */ }
+      }
+    }
     if (name === LIST) {
       const selected = selections.list(principal.userId);
       return result({ accounts: rights(principal).map(({ id, store, label, role }) => ({ storeAccountId: id, store, label, role,
@@ -375,6 +467,7 @@ export function createSentinelStoreRouter({ db, history, requestPi, accountOrigi
         ...ready.flatMap(({ account, tools }) => tools.filter(t => t.name !== ADD_BASKET_TOOL.name && (!routedOwnerOnly(t.name) || account.manage) &&
           (account.write || (t.annotations?.readOnlyHint === true && routedRead(account.store, t.name)))).map(t => scopedTool(t, { explicit: account.explicit, write: !routedRead(account.store, t.name) }))),
         ...(writes.length ? [basketWriteTool(writes)] : []),
+        ...(cartChanges ? cartChangeTools(ready) : []),
       ] };
     }
     const ready = descriptor.flatMap(({ account, error, catalog, lookupScope }) => {

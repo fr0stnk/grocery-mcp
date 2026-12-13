@@ -186,7 +186,7 @@ function summary(store, dryRun, results) {
   };
 }
 
-export async function addBasketToCart(stores, args = {}, { cache = searchCache, history = null, callRamiCart } = {}) {
+export async function addBasketToCart(stores, args = {}, { cache = searchCache, history = null, callRamiCart, approvedAdapter } = {}) {
   const items = parseCartRequest(args);
   const store = stores.find((s) => s.id === args.store);
   if (!store) throw new StoreError(`${args.store} is not configured on this server`, 'STORE_UNAVAILABLE');
@@ -202,9 +202,10 @@ export async function addBasketToCart(stores, args = {}, { cache = searchCache, 
   });
 
   if (store.id === 'shufersal') {
+    const adapter = approvedAdapter ? approvedAdapter(checked) : store;
     const call = async (name, input) => {
       try {
-        const reply = await store.callTool(name, input);
+        const reply = await adapter.callTool(name, input);
         return reply.isError ? null : parseText(reply);
       } catch {
         // A lost reply does not tell us whether the cart changed.

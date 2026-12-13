@@ -1,6 +1,7 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { FULL_VERSION } from './version.js';
+import { checkCartGeneration } from './cart-change-scope.js';
 
 const STDERR_TAIL = 2000;
 
@@ -75,6 +76,7 @@ export class StoreClient {
 
   async callTool(name, args, timeoutMs = 60_000) {
     const client = await this.connect();
+    checkCartGeneration(this);
     try {
       return await client.callTool({ name, arguments: args }, undefined, { timeout: timeoutMs });
     } catch (error) {

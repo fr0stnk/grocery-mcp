@@ -11,6 +11,7 @@ import { createSentinelPeerDispatcher } from './cutover.js';
 import { configuredAccountOrigin } from './store-account-status.js';
 import { createSentinelAccountOperations } from './cutover-accounts.js';
 import { bootstrap } from './db/bootstrap.js';
+import { openCartChanges } from './db/cart-changes.js';
 import { hasCentralWriteGuard } from './db/central-write-guard.js';
 import { databaseFile, openDatabase } from './db/database.js';
 import { DbPreferenceStore } from './db/preferences.js';
@@ -76,10 +77,15 @@ export async function startSentinel({ port, file, catalog, remoteCart = null, re
 export async function startSentinelPeer({ file, peer, requestPi = createPeerClient(peer), env = {}, now = Date.now, requestLog }) {
   const db = await openDatabase(file);
   const history = new PriceHistory(undefined, { db });
+  let cartChanges;
   try {
     if (hasCentralWriteGuard(db)) throw new Error('The Sentinel cutover database is protected against central writes');
     const accounts = createSentinelAccountOperations(db, env);
     const accountRouting = env.GROCERY_STORE_ACCOUNT_ROUTING === '1';
+    if (env.GROCERY_CART_CHANGES_V1 === '1') {
+      if (!accountRouting) throw new Error('Versioned cart changes require store account routing');
+      cartChanges = openCartChanges(file);
+    }
     const personalShufersal = personalShufersalEnabled(env);
     if (personalShufersal && !accountRouting) throw new Error('Personal Shufersal requires Sentinel store routing');
     const authorizeLogin = personalShufersal ? createShufersalPermitVerifier(db) : null;
@@ -88,7 +94,7 @@ export async function startSentinelPeer({ file, peer, requestPi = createPeerClie
       const requestId = currentMcpRequestId();
       return requestPi(requestId && request.op === 'call' ? { ...request, requestId } : request);
     };
-    const dispatchTools = createSentinelPeerDispatcher({ db, history, requestPi: correlatedPi, accountRouting, accountOrigin, personalShufersal, now });
+    const dispatchTools = createSentinelPeerDispatcher({ db, history, requestPi: correlatedPi, accountRouting, accountOrigin, personalShufersal, now, cartChanges });
     const traceOptions = { enabled: mcpRequestLogEnabled(env), ...requestLog };
     const server = await startPeer(peer, request => {
       if (authorizeLogin && request?.op === LOGIN_OPERATIONS.authorize) return authorizeLogin(request);
@@ -98,10 +104,12 @@ export async function startSentinelPeer({ file, peer, requestPi = createPeerClie
     recordSearchesWith((items, observation) => history.record(items, observation));
     server.on('close', () => {
       recordSearchesWith(null);
+      cartChanges?.close();
       db.close();
     });
     return server;
   } catch (error) {
+    cartChanges?.close();
     db.close();
     throw error;
   }
@@ -110,6 +118,7 @@ export async function startSentinelPeer({ file, peer, requestPi = createPeerClie
 export async function runSentinel(env) {
   const peer = readPeerConfig(env, 'sentinel');
   if (peer) return startSentinelPeer({ file: databaseFile(env), peer, env });
+  if (env.GROCERY_CART_CHANGES_V1 === '1') throw new Error('Versioned cart changes require store account routing');
   if (env.GROCERY_STORE_ACCOUNT_ROUTING === '1' || personalShufersalEnabled(env)) throw new Error('Store account routing requires the private Sentinel peer');
   const host = tailnetAddress(env.GROCERY_PI_ADDRESS);
   const gatewayPort = listenPort(env.GROCERY_GATEWAY_PORT);

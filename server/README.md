@@ -273,6 +273,40 @@ While something needs attention, every `search_all_stores` and `compare_basket` 
 
 MCP cannot message a user outside a conversation. For a daily check, a client's own scheduler can call `account_status`, for example a ChatGPT scheduled task.
 
+### Versioned cart changes
+
+Enable `GROCERY_CART_CHANGES_V1=1` only with [store account selection](#store-account-selection) enabled. The default is off. All four calls require `version: 1` and an explicitly selected `store_account_id`. The server checks your current access on every call, including status and replay. Each store has its own plan, preview and retry key. There is no transaction across stores.
+
+1. Use `plan_basket` for one store. Supply one to ten distinct product codes with whole quantities from 1 to 30. You may add a catalog `query` to a line to locate that exact code. The server uses `compare_basket`. Another product cannot silently replace a requested code. Plans expire five minutes after creation. The amount covers these catalog items in agorot and excludes delivery and checkout charges.
+
+   ```json
+   {"version":1,"store_account_id":"example-account","store":"shufersal","items":[{"productId":"P_7290004131074","quantity":2}]}
+   ```
+
+2. Call `preview_cart_change` with the same version and account plus the returned `plan_id`. It checks the entire plan. For an eligible Shufersal account, the server runs the existing basket dry run, checks current prices by exact code and reads the full cart. Each eligible line reports `before`, `quantity`, `target` and `unitPriceAgorot`. For example, two units at ₪6.50 each add 1,300 agorot. If `canApply` is false, follow the returned reason and next action. Read-only accounts can plan. Rami Levy requires manual continuation because the adapter cannot independently read the retailer cart.
+3. Show the exact account, product codes, quantities and `subtotalAgorot` to the user. Only after explicit approval, call `apply_cart_change` with the same version and account, the specific `preview_id`, `confirm: true` and a unique `idempotency_key`. Adjustments require a new plan. The first reserved attempt consumes the entire plan, including its other previews. A retry must use the original preview and key. A key is scoped to the caller and account.
+4. Call `get_cart_change` with the version, account and `preview_id` to check progress without resending. Completed outcomes remain readable after expiry. When an independent read is reliable, `lines` includes the zero-based request index and the before, target and observed quantities. Other cart contents stay private.
+
+| State | Meaning |
+|---|---|
+| `not_sent` | No write was sent. Check the reason or wait if another operation is busy. |
+| `pending` | Execution is in progress. Check the same preview again. |
+| `rejected` | The retailer declined the lines and the cart was unchanged. |
+| `unknown` | Execution was interrupted or the write reply was lost. Inspect the retailer cart manually before starting a new plan. |
+| `unverified` | The available evidence cannot confirm the whole change. Check the retailer cart. |
+| `partial` | The observed cart differs from the expected result. Review the observed quantities before any new action. |
+| `verified` | The write response and a separate full cart read agree with the expected result. This is the only state with `complete: true`. |
+
+Automatic changes require a compatible adapter connection, current access, fixed unit prices, positive stock evidence and an unambiguous cart of unit products. Weight estimates, unconfirmed discounts, inconsistent counts, expired plans and changes in the observed cart or offer prevent automatic application. The executor checks the entire approved group and current cart again before sending. An incompatible executor cannot apply v1 approvals through the original tools.
+
+When increasing an existing line, the reported starting quantity, a fresh cart read and the target must all agree with the preview. For example, approval to add two units to one permits setting three. If the store now reports four, the server skips that increase. A lost response can leave the result unknown even if a later read shows the original quantity. Check the retailer cart manually before requesting a new plan.
+
+V1 verifies quantities and line totals after the change. The retailer has no conditional write. Prices and the cart can still change after the final check. The per-account lock coordinates v1 writers sharing the same local journal. Direct retailer edits and the original tools are outside that lock. No call places an order or takes payment.
+
+The audit log records the v1 outcome separately from response delivery (`ok`, `tool_error` or `rpc_error` in `details.delivery`). Losing access or failing to persist a result after a possible write records `unknown`. A denied request before dispatch records `rejected`. These events omit cart contents, approval references and retry keys.
+
+The versioned SQLite journal lives in a private `.cart-changes-v1` directory appended to the database filename. Move, back up and restore it together with that database while writers are stopped. Keep its directory private and retain the current journal after writes. Restoring an earlier journal can lose a reservation. The journal stores scoped identifiers and hashed retry keys. It drops preview contents at reservation, keeps terminal states and requested-line quantity evidence for replay, and removes unused references more than a day past expiry when another plan or preview is saved. An interrupted reservation becomes `unknown` when checked after restart.
+
 ### Household preferences
 
 `list_preferences`, `save_preference` and `remove_preference` manage products the household buys again. The data is shared by every client of the server: you and your family, ChatGPT and Claude.
@@ -616,6 +650,7 @@ The adapters read their own variables, listed in the root `.env.example`. The se
 | Variable | Default | Meaning |
 |---|---|---|
 | `GROCERY_STORES` | `shufersal,rami-levy` | Stores to run, comma-separated |
+| `GROCERY_CART_CHANGES_V1` | `0` | Set to `1` to enable [versioned cart changes](#versioned-cart-changes) with explicit account selection. |
 | `GROCERY_SHUFERSAL_ENTRY` | `upstream/shufersal-cart/bin/shufersal-mcp.mjs` | Shufersal adapter entry point, relative to the repository root |
 | `GROCERY_RAMI_LEVY_ENTRY` | `upstream/rami-levy-mcp/dist/index.js` | Rami Levy adapter entry point, relative to the repository root. Combined cart writes load its sibling `store.js`, `client.js` and `tools.js` adapter modules. |
 | `GROCERY_RAMI_LEVY_SEARCH` | catalog | Set to `adapter` to search Rami Levy through the adapter's tool instead of its catalog API |
@@ -697,6 +732,7 @@ The tests use stand-in adapters from `test/fixtures/`, so they need no credentia
 | `src/http.js` | Stateless Streamable HTTP listener with health check, body limit, Host check and optional sign-in |
 | `src/auth.js` | Sign-in for the public listener: protected-resource metadata, the 401 challenge and JWT access-token checks |
 | `src/config.js` | Store definitions and adapter entry points |
+| `src/cart-changes.js`, `src/cart-change-checks.js`, `src/cart-change-scope.js`, `src/approved-cart.js`, `src/db/cart-changes.js` | V1 tool contracts, price and cart checks, adapter context, guarded execution and durable reservations |
 | `src/stores.js` | `StoreClient`: one adapter process, with startup, restart and stderr capture |
 | `src/search.js` | `search_all_stores`, per-store cached search and barcode grouping |
 | `src/basket.js` | Basket matching, comparison, totals and delivery plan |

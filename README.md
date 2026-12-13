@@ -60,6 +60,10 @@ Rami Levy write acknowledgments report `verification: "unverified"` when a separ
 
 Exact ingredient searches for corn tortillas, canned chickpeas, feta and green curry paste check the product form before ranking offers. The matching rules include a manufacturer-confirmed chickpea GTIN whose store title omits the form. A store with no matching form contributes a missing item to the comparison. [Basket matching rules](server/README.md#compare_basket)
 
+## Versioned cart changes
+
+With store account routing enabled, `GROCERY_CART_CHANGES_V1=1` adds an optional plan, preview, approval and status workflow for an explicitly selected account. V1 supports confirmed fixed-price unit additions at Shufersal. Rami Levy supports planning and manual continuation. The original tools remain available. See [the v1 contract and limitations](server/README.md#versioned-cart-changes).
+
 ## Database and master key
 
 The server keeps people, store accounts, preferences, prices and an audit log in SQLite (`grocery.db` in the `grocery-data` volume). Names, email addresses, cities and streets are readable in SQLite. The server encrypts store sessions, phone numbers and the detailed address fields (house number, apartment, floor, entrance and notes) with a master key supplied in the server's environment.
