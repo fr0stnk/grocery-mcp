@@ -1,11 +1,11 @@
 import http from 'node:http';
 import { pathToFileURL } from 'node:url';
+import { catalogLookup, LOOKUP_HEADER, LOOKUP_VERSION } from './catalog-lookup.js';
 import { CATALOG_PATH, CATALOG_STORES, MAX_BODY, listenPort, tailnetAddress, validBatch } from './catalog-rpc.js';
 import { createLimiter, SearchCache } from './cache.js';
 import { CART_PATH, MAX_CART_BODY, isCartToolResult, validateCartRpc } from './cart-rpc.js';
 import { createStores } from './config.js';
 import { createDelivery } from './delivery.js';
-import { searchStore } from './search.js';
 import { BUILD } from './version.js';
 
 const READ_TOOLS = new Set(['shufersal_search_products', 'rami_levy_search_products', 'account_status']);
@@ -87,7 +87,7 @@ export function createPiOperations(env, { fetcher = fetch, makeStores = createSt
     health,
     accounts: async () => accountSummary(JSON.parse((await localTool('account_status')).content[0].text)),
     delivery: ({ store }) => delivery(store),
-    lookup: async ({ store, query }) => (await searchStore(stores.get(store), query, { cache, timeoutMs: 26_000 })).value,
+    lookup: ({ store, query }, lookupVersion) => catalogLookup(stores.get(store), { query, lookupVersion }, { cache, timeoutMs: 26_000 }),
     ...(cartEnabled ? { addCart: async (args) => {
       const result = await callPi('add_basket_to_cart', args, 115_000);
       if (!isCartToolResult(result)) throw new Error('Pi MCP cart reply was invalid');
@@ -139,7 +139,8 @@ export function startPiGateway({ host, port, peer, operations, batchTimeout = 32
       const results = await Promise.all(ops.map(op => limit(async () => {
         if (!expired) {
           try {
-            return { ok: true, value: await operations[op.kind](op) };
+            const lookupVersion = req.headers[LOOKUP_HEADER] === String(LOOKUP_VERSION) ? LOOKUP_VERSION : undefined;
+            return { ok: true, value: await operations[op.kind](op, lookupVersion) };
           } catch {
             // Adapter replies and exceptions may contain credentials or account data.
           }

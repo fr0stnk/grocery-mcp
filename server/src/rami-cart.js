@@ -16,6 +16,11 @@ const RESULT_FIELDS = ['ok', 'reason', 'status', 'cartTotal', 'itemCount', 'serv
 const KNOWN_REASONS = new Set(['items_rejected', 'auth_expired', 'not_found', 'rejected', 'blocked_by_cloudflare',
   'network_error', 'internal_error', 'invalid_args', 'not_in_cart']);
 
+export function ramiCartLocation(store) {
+  return { file: path.resolve(store.cwd ?? '.', store.env?.RAMI_LEVY_DB_PATH || 'cart.db'),
+    branch: store.env?.RAMI_LEVY_STORE || '412' };
+}
+
 export function safeRamiResult(result, operation, args) {
   const body = JSON.parse(result?.content?.[0]?.text);
   if (typeof body?.ok !== 'boolean') throw new Error('Unexpected Rami Levy cart response');
@@ -62,12 +67,12 @@ export async function executeRamiCart(store, operation, args, observeSync, load 
   let cart;
   try {
     const { CartStore, RamiLevyClient, ramiLevyToolHandlers } = await load(store.args[0]);
-    const file = path.resolve(store.cwd, env.RAMI_LEVY_DB_PATH || 'cart.db');
+    const { file, branch } = ramiCartLocation(store);
     fs.mkdirSync(path.dirname(file), { recursive: true });
     cart = new CartStore(file);
     const client = new RamiLevyClient({
       bearerToken: env.RAMI_LEVY_BEARER_TOKEN, ecomToken: env.RAMI_LEVY_ECOM_TOKEN,
-      userAgent: env.RAMI_LEVY_USER_AGENT, cookie: env.RAMI_LEVY_COOKIE, store: env.RAMI_LEVY_STORE || '412',
+      userAgent: env.RAMI_LEVY_USER_AGENT, cookie: env.RAMI_LEVY_COOKIE, store: branch,
     });
     const sync = client.syncCart.bind(client);
     const read = client.readCartSnapshot?.bind(client);
@@ -78,7 +83,7 @@ export async function executeRamiCart(store, operation, args, observeSync, load 
       if (read) {
         candidates = [...localBefore, ...cart.snapshot()];
         const context = await client.cartReadContext?.(store.storeAccountId);
-        checkRamiCartContext(context, store.storeAccountId, env.RAMI_LEVY_STORE || '412');
+        checkRamiCartContext(context, store.storeAccountId, branch);
         observation.before = await readRamiCartSnapshot(read, context);
         if (observation.before) checkRamiCartBaseline(observation.before, localBefore);
         const reply = await observeSync(items, () => sync(items, context), observation);

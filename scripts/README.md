@@ -2,7 +2,7 @@
 
 These are helper scripts for setting up Grocery MCP. Run them from the repository root. They need only Python 3.10 or newer and its standard library.
 
-Their tests are in `tests/` and use only `unittest`. They never touch the clipboard, SSH or real files outside a temporary folder. Run them with:
+Their tests are in `tests/` and use only `unittest`. They use temporary files and synthetic inputs without accessing the clipboard, SSH or a live registry. Run the tests from the repository root.
 
 ```sh
 python3 -m unittest discover -s scripts/tests -v
@@ -10,6 +10,7 @@ python3 -m unittest discover -s scripts/tests -v
 
 | Script | Purpose |
 |---|---|
+| [`release_manifest.py`](release_manifest.py) | Verifies a successful image build, promotes its digests and prepares the release asset in separate GitHub Actions jobs. |
 | [`set_rami_levy_tokens.py`](set_rami_levy_tokens.py) | Saves Rami Levy session headers and cookie into `.env`, from a browser's **Copy as cURL** |
 | [`setup_openai_tunnel.py`](setup_openai_tunnel.py) | Saves the OpenAI tunnel ID and runtime key for the ChatGPT connection. Run it on the server. |
 | [`sentinel-backup.sh`](sentinel-backup.sh) | Schedule or run an encrypted SQLite backup to private SFTP and restore from it into an empty Sentinel volume. |
@@ -17,6 +18,19 @@ python3 -m unittest discover -s scripts/tests -v
 | [`setup_deploy.py`](setup_deploy.py) | Sets up the GitHub environment, restricted deploy key, deploy gate, host key and credential copy. Run it from your computer. |
 | [`deploy_gate.py`](deploy_gate.py) | Runs the restricted SSH command from a persistent location outside the checkout and holds a lock for each single-host deployment. |
 | [`deploy_receiver.py`](deploy_receiver.py) | Applies a single-host release on the server when the gate admits it. Python 3.8 compatible. |
+
+## Release verification
+
+[`Test and publish images`](../.github/workflows/images.yml) runs the verifier on a version tag push. It uses Git, the GitHub CLI and Docker Buildx in CI. The offline tests replace those commands with synthetic data.
+
+1. `check` validates the tag and package version at the full commit, reads both gitlinks and checks the numbered migrations.
+2. `verify` reads four digest artifacts from the same successful `main` run attempt for that commit. It accepts a push or a manual run on `main`. It verifies the full SHA tags, exact index and child digests, both Linux platforms, image source labels and the combined image's embedded revisions. BuildKit attestation descriptors must reference a listed platform manifest.
+3. `retag` checks every destination before copying any index by digest. Identical versions are safe to reuse. A conflicting digest stops the job. Registry checks and writes are separate operations. Concurrent writers can race and a failed run can leave a partial set of version tags.
+4. `release` verifies all version tags against the approved manifest and checks that the Git tag still resolves to the commit. It creates the GitHub release with generated notes and `release-manifest.json`.
+
+The asset records `tag`, `version`, `commit`, `submodules`, the latest source migration as `schemaVersion`, and `images` keyed by build target. Each image has a registry `name`, an OCI index `digest` and `platforms` mapping `linux/amd64` and `linux/arm64` to their manifest digests. The asset describes the published build only. For missing or expired evidence, follow the [release instructions](../CONTRIBUTING.md#versioning-and-releases).
+
+## Other setup and deployment helpers
 
 During cutover the Pi service requires its guard and Sentinel requires a writable database. Check both databases with `central-write-guard.js status` before routing clients. The [private peer configuration](../deploy/README.md#authenticated-cutover-backend) covers Sentinel's profile encryption key, member allowlist and compatibility for existing loopback clients.
 
