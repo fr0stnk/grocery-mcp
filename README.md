@@ -54,7 +54,7 @@ The named volumes preserve the Rami Levy basket, the Shufersal session and produ
 
 The combined server writes one JSON line to stderr for each MCP HTTP request and each incoming stdio request or notification. Match the response's `x-grocery-request-id` to its log entry to diagnose handshake, authorization and tool errors. Set `GROCERY_MCP_REQUEST_LOG=0` in the service environment to turn off these lines and the response header. [Fields and timing](server/README.md#mcp-request-diagnostics)
 
-Rami Levy write acknowledgments report `verification: "unverified"` when a separate checkout read is unavailable. Reuse the original idempotency key and arguments after an interrupted reply. Check the retailer checkout before deciding on a new addition. [Cart verification and retries](server/README.md#rami-levy-cart-retries-and-journal)
+Rami Levy write acknowledgments report `verification: "unverified"` when a separate checkout read is unavailable. Reuse the original idempotency key and arguments after an interrupted reply. If the outcome is unknown, the combined server pauses new changes to that account until an operator checks the full retailer cart against the local copy. [Cart verification and recovery](server/README.md#rami-levy-cart-retries-and-journal)
 
 ## Recipe baskets
 
@@ -100,7 +100,7 @@ The optional personal Shufersal pilot adds connect, sign-in again and disconnect
 
 With store account routing enabled, a store account owner can grant `shopper` or `viewer` access to another active Grocery profile from the personal account page. Both roles see the same cart after choosing the shared account. Shopper can change it. Revocation applies on the next MCP request, including requests in open sessions. [Shared accounts and testing](server/README.md#sharing-store-accounts)
 
-In routing mode, `account_status` and catalog warnings refer to the selected account and use the latest expiry from Pi. They distinguish a blocked or unreachable check from a session that needs a new sign-in. When the personal HTTPS account origin is configured, the link opens that exact account after Grocery sign-in. The owner of a personal Shufersal account can reconnect it there. Shoppers and viewers see the status and can ask its owner to reconnect. [Status codes and verification](server/README.md#selected-account-status)
+In routing mode, `account_status` distinguishes the selected account, a saved login and a successful live check. Read `access` and `nextAction` before using a cart. After changing accounts or permissions, refresh `tools/list`. If access ends, Grocery keeps the saved choice until the user selects another account. When the personal HTTPS account origin is configured, the link opens that exact account after Grocery sign-in. The owner of a personal Shufersal account can reconnect it there. Shoppers and viewers see the status and can ask its owner to reconnect. [Status codes and verification](server/README.md#selected-account-status)
 
 ## Credentials
 
@@ -164,17 +164,18 @@ RAMI_LEVY_COOKIE='cf_clearance=AbC...; _ga=GA1.1...; other=value'
 
 ## Tools
 
-- `search_all_stores` searches both stores at once. Results are sorted by price per liter or kilogram, then by price, and each store's status is reported. If one store fails, the other store's results are still returned. Products with the same barcode in both stores are paired, with the cheaper store named. Both stores' promotions, such as multi-buy offers, are included, along with stock.
-- `compare_basket` prices a whole shopping list in both stores. It honours sizes, counts, grades and percentages in the query, avoids variants you did not ask for (Diet, flavoured, frozen, six-packs), prefers identical products by barcode and applies Rami Levy multi-buy promotions. Items that are not like for like never count toward a cheaper store or the split total. It returns each store's total and missing items, a fair comparison over items both stores have, and the total if the order is split. Totals come with and without delivery: one fee per store ordered from, Shufersal's read live, and a warning when a basket is below a store's minimum order. Searches are cached for 15 minutes, and recent prices are used if a store is briefly unavailable.
+- `search_all_stores` interleaves both stores' results by relevance, with optional price and unit-price sorting. Results show stock, promotions and each store's search status. Barcode comparisons exclude products explicitly marked out of stock. A store failure still leaves the other store's results available.
+- `compare_basket` prices a shopping list in both stores. It checks sizes, counts, grades and percentages, prefers shared barcodes and flags unrequested variants. Repeated lines for the same offer qualify for multi-buy discounts together. Each store's total, the common items and the split are priced separately. With delivery terms, `deliveryPlan` looks for a complete basket that meets each store's minimum, includes fees and respects cart quantity limits. Check its `status` and `optimal` before recommending a plan. [Basket comparison and delivery](server/README.md#compare_basket)
   A generic 1 kg sugar query prefers ordinary white sugar bags over unrequested jars or specialty sugar varieties.
   Baby porridge queries require the product to be cereal intended for infants.
-- `add_basket_to_cart` adds the chosen store's basket to its real cart in one step, with a dry-run preview. Nothing is ordered or paid.
+- `add_basket_to_cart` adds the chosen store's basket to its real cart, with a dry-run preview. Shufersal combines repeated product codes and checks the resulting quantities. If a line is `unverified`, inspect the store cart before making another change. Nothing is ordered or paid.
   In the combined MCP server, Rami Levy additions accept an optional `idempotency_key`. Reuse it for retries of the same request and use a new key for each intentional addition. Cart changes are recorded per account in `grocery.db`, and a result with `CART_SYNC_UNKNOWN` requires checking the store before making another change. See the [cart sync contract](server/README.md#rami-levy-cart-retries-and-journal).
+  While reconciliation is pending, new changes return `CART_RECONCILIATION_REQUIRED`. Reads and previews remain available. See [operator recovery](server/README.md#reconciling-an-unknown-rami-levy-write).
 - `server_info` reports the running version and commit, build time, image tag and the pinned adapter commits. MCP clients also see `0.1.0+<commit>` as the server version, and `/health` includes it.
 - `account_status` checks both store logins live and shows when the Rami Levy token expires. Search and basket results carry `accountWarnings` from a week before expiry, or after a failed login, so the assistant tells you in the conversation.
   In the personal Shufersal pilot, `account_status` can open a first connection in the HTTPS account page. Pass `store` to check one retailer. [Connection status and actions](server/README.md#selected-account-status)
 - `compare_basket` with `source` prices a past order in every store, for example the latest Shufersal order at Rami Levy's prices.
-- `price_history` shows a product's daily prices per store, its usual price, and whether today's promotion is a real discount. Prices are recorded from every search and from a daily check of saved preferences.
+- `price_history` compares the latest observed price with the median of earlier days and reports how many days contributed. Only live observations add to [price history](server/README.md#price_history). Cached results retain their original time. Each explicitly selected store account has a separate history.
 - `list_preferences`, `save_preference` and `remove_preference` keep household products such as "milk = Tnuva 3% 1 L", pinned by barcode, on the server. `compare_basket` can then price "our usual basket". The data lives in the `grocery-data` volume.
 - Each store's own tools are forwarded with a store prefix, such as `shufersal_view_cart` and `rami_levy_add_item`. Carts are separate per store, and no tool checks out or pays.
 
@@ -199,24 +200,19 @@ With the guard and the cutover backend enabled, Pi verifies signed-in clients an
 - **Server:** ESLint, then the tests with coverage thresholds. The coverage table goes to the run summary.
 - **Scripts:** the helper scripts' unit tests on Python 3.10 to 3.13.
 
-[`.github/workflows/images.yml`](.github/workflows/images.yml) runs on pushes and pull requests that change the `Dockerfile`, `.dockerignore`, the server code, the pinned integrations or the workflow itself. Documentation, compose files and scripts do not trigger a build. Version tags and manual runs always do. Each run:
+[`Test and publish images`](.github/workflows/images.yml) runs on changes to image inputs, pinned integrations, the release verifier, its tests or the workflow. A version tag push always triggers it. The checks include server lint, tests with coverage thresholds and the offline script tests.
 
-1. It runs the server tests.
-2. It builds the `grocery`, `rami-levy`, `shufersal` and `tunnel` images for amd64 and arm64.
-
-Pushes to `main` publish the images as `ghcr.io/fr0stnk/grocery-mcp-<image>`, tagged `latest` and `sha-<commit>`. `v*` tags also publish a version tag: a release commit is already built by its push to `main`, so the tag run waits for that build's `sha-<commit>` images and adds the version tag to them in seconds instead of building the same commit again. It builds only when there is nothing to reuse. Pull requests only test and build.
+Pull requests build `grocery`, `rami-levy`, `shufersal` and `tunnel` for `linux/amd64` and `linux/arm64` without publishing. A successful build on `main` publishes `ghcr.io/fr0stnk/grocery-mcp-<image>` with `sha-<short-commit>` and `sha-<full-commit>` tags. The current `main` head also gets `latest`. Each build records the OCI index digest returned by the registry in a GitHub Actions artifact.
 
 The compose files use these images by default. `GROCERY_IMAGE_TAG` pins a tag, for example `sha-1a2b3c4`. `GROCERY_IMAGE_PREFIX` points to another registry or to local names.
 
 ### Releases
 
-Versions follow `MAJOR.MINOR.PATCH`. The rules and release steps are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning-and-releases). Pushing a version tag publishes a release:
+Before pushing `vMAJOR.MINOR.PATCH`, confirm that the exact commit passed **Test and publish images** on `main`. The workflow requests 14 days of retention for its four digest artifacts. If a path filter skipped the build, the build failed, or its artifacts expired, follow the [main build and release steps](CONTRIBUTING.md#versioning-and-releases) to obtain a fresh successful run.
 
-```sh
-git tag -a v0.1.0 -m "v0.1.0" && git push origin v0.1.0
-```
+The tag must match `server/package.json`. The workflow checks the full commit, all four artifacts from one successful run attempt, the OCI indexes, both platform manifests and their image metadata. It copies the verified indexes by digest to the version tags, then verifies those tags before creating the GitHub release. Missing evidence, a conflicting version or a failed check stops publication. A tag run never builds replacement images.
 
-[`release.yml`](.github/workflows/release.yml) creates a GitHub release with notes generated from the commits. The image workflow publishes the same version, for example `0.1.0`, for every image. To pin a server to it, set `GROCERY_IMAGE_TAG=0.1.0` in its `.env`.
+The release includes generated notes and [`release-manifest.json`](scripts/README.md#release-verification) with the exact source revisions and digests. Select a version with `GROCERY_IMAGE_TAG=0.1.0` or use an immutable image digest. Publication confirms the build. Verify the running version separately.
 
 CodeQL default setup scans the JavaScript, Python and workflow code on each push. Its results are under the repository's Security tab.
 

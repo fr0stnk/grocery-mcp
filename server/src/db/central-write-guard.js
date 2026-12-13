@@ -2,7 +2,7 @@ import { statSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import { transaction } from './database.js';
-import { PERSONAL_SHUFERSAL_GUARDS, REGISTRATION_GUARDS, REGISTRATION_PROTECTION_GUARDS, STORE_SELECTION_GUARDS } from './migrations.js';
+import { CART_RECONCILIATION_GUARDS, PERSONAL_SHUFERSAL_GUARDS, REGISTRATION_GUARDS, REGISTRATION_PROTECTION_GUARDS, STORE_SELECTION_GUARDS } from './migrations.js';
 
 const prefix = 'grocery_central_guard_';
 const centralTables = ['users', 'identities', 'store_access', 'preferences', 'addresses', 'prices', 'audit_log'];
@@ -12,8 +12,8 @@ const identifier = name => '"' + name.replaceAll('"', '""') + '"';
 
 function rules(db) {
   const versions = db.prepare('SELECT version FROM schema_migrations ORDER BY version').all().map(row => row.version);
-  if (versions.length < 3 || versions.length > 9 || versions.some((version, index) => version !== index + 1)) {
-    throw new Error('The central write guard requires a complete Grocery schema through a version from 3 to 9');
+  if (versions.length < 3 || versions.length > 10 || versions.some((version, index) => version !== index + 1)) {
+    throw new Error('The central write guard requires a complete Grocery schema through a version from 3 to 10');
   }
   const lookup = db.prepare("SELECT sql FROM sqlite_schema WHERE type = 'trigger' AND name = ?");
   const missing = set => set.some(({ name, sql }) => lookup.get(name)?.sql !== sql);
@@ -21,6 +21,7 @@ function rules(db) {
   if (versions.includes(5) && missing(PERSONAL_SHUFERSAL_GUARDS)) throw new Error('The personal Shufersal write guard is incomplete');
   if (versions.includes(6) && missing(REGISTRATION_GUARDS)) throw new Error('The public registration write guard is incomplete');
   if (versions.includes(7) && missing(REGISTRATION_PROTECTION_GUARDS)) throw new Error('The registration protection write guard is incomplete');
+  if (versions.includes(10) && missing(CART_RECONCILIATION_GUARDS)) throw new Error('The cart reconciliation guard is incomplete');
 
   const columns = db.prepare("PRAGMA table_info('store_accounts')").all().map(row => row.name);
   const storeIdentity = columns.filter(column => !storeLocalFields.has(column));

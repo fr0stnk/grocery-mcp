@@ -67,12 +67,12 @@ It returns JSON text like this:
 - `size` is read from Shufersal's unit field, or else from the product name, for example `2 ליטר`, `1 ל'`, `6*200 מ"ל`, `25 שקיקים*2 גרם` or `100שקיקים 1.6גרם` (bags × weight; without a `*`, a weight over 5 g is the whole box, so `25 מעטפות 40גר'` is 40 g; bags in a box are not a multipack) or `500 גרם`. It is always shown in liters or kilograms. `null` means the size could not be read, and no value is guessed. Counts are read from `יח'`, `יחידות`, `שקיקים`, `מעטפות` and `גלילים` (`32 גלילים` → 32 pcs).
 - `barcode` is the retail barcode (EAN-8, UPC-A, EAN-13 or GTIN-14). Shufersal's `P_<digits>` codes and Rami Levy's catalog both carry it. Internal codes, such as produce PLUs, give `null`.
 - Many Shufersal codes have 7 digits, which are the tail of an EAN-13 starting with `729000`: `P_4131074` is `7290004131074`. Searching Shufersal for such a full barcode finds nothing, so the server retries with the 7-digit number. That barcode is inferred only when its GS1 check digit is valid, and is marked `barcodeInferred: true`. `sameProduct` groups and basket matches that rely on it report `confidence: "inferred"` instead of `"exact"`.
-- `sameProduct` groups items with the same barcode in more than one store. Each group lists the offers cheapest first, with `cheapestStore` (or `null` on a tie) and `priceDifference`. Groups are sorted by the largest difference first. Other items are not matched, and the server instructions ask the client to compare them by name, size and unit price.
+- `sameProduct` groups priced items with the same barcode in more than one store. Each group lists the offers cheapest first, with `cheapestStore` (or `null` on a tie) and `priceDifference`. Groups are sorted by the largest difference first. Items marked `inStock: false` remain visible in search results, sort last by price or unit price and stay out of these comparisons.
 - `promotions` appears on items with offers from either store. Rami Levy's come from its catalog's `sale` records. Shufersal's come from its `promotionMsg` text. Multi-buy offers (`3 יח' ב- 15 ₪`), weight offers (`3 ק"ג ב- 49.98 ₪`) and per-kg offers (`ב- 69.90 ₪ לק"ג`) are parsed, and weight offers carry `perUnit: "kg"`. Other wording is kept as `text` only. Each one has `text`, `quantity` and `price` (for example 4 for ₪10), a per-item `unitPrice` under the offer, the `until` date, and `clubOnly` and `personal` flags.
 - Packs with a count, such as eggs (`12 יחידות`, `ביצים 12 יח גדול L`), get `size: "12 pcs"`, `count: 12` and a price per piece (`perUnit: "pc"`).
-- Items sold by weight carry `"soldByWeight": true`. Rami Levy prices them per kilogram, so their `pricePerUnit` is that price per `kg`. Shufersal's weighed items have no unit price, because the meaning of their price is not confirmed.
-- `inStock` comes from Shufersal's stock status. For Rami Levy it is true when the configured branch is in the product's `available_in` list. Rami Levy's search already returns only products sold at that branch, so it is almost always true. `brand` is `null` for Rami Levy, whose catalog returns only a numeric brand ID.
-- Shufersal is searched directly at `/online/he/search/results` (`src/shufersal-search.js`). The search uses the adapter's saved session cookies, which it reads but never writes, so the adapter remains the only process that manages the login. The adapter's own search drops the barcode, stock and promotions. If the direct search fails, for example because the session file is missing or the site answers with a login page, the server logs why and uses the adapter's search tool instead. When a product's size cannot be read from its text, Shufersal's own comparison price, such as ₪1.58 per 100 g, fills in `pricePerUnit`.
+- Items sold by weight carry `soldByWeight: true`. Rami Levy quotes these by kilogram. The Shufersal adapter preserves `sellingMethod` for cart quantities. For example, `BY_WEIGHT` permits a request for 1.5 kg. Without confirmation of the price basis, the quote remains an estimate and no per-kg price is inferred.
+- Shufersal reports stock directly. For Rami Levy, `listedAtBranch` reports assortment. A product excluded from the branch has `inStock: false`. A listing alone leaves `inStock: null`, so prices are catalog estimates and shelf availability remains unknown.
+- Shufersal is searched directly at `/online/he/search/results` (`src/shufersal-search.js`). The search uses the adapter's saved session cookies, which it reads but never writes, so the adapter remains the only process that manages the login. The adapter's own search omits promotion details. If the direct search fails, for example because the session file is missing or the site answers with a login page, the server logs why and uses the adapter's search tool instead. When a product's size cannot be read from its text, Shufersal's own comparison price, such as ₪1.58 per 100 g, fills in `pricePerUnit`.
 - Rami Levy is searched through its public catalog API (`src/rami-catalog.js`), which needs no login. The adapter's search drops barcodes and promotions, and catalog search keeps working when the adapter's tokens have expired. Carts and orders still go through the adapter. The search uses `RAMI_LEVY_STORE`, `RAMI_LEVY_USER_AGENT` and `RAMI_LEVY_COOKIE` when set.
 - A store that fails, returns an error or takes more than 45 seconds is reported in `stores`. The other store's results are still returned.
 
@@ -101,9 +101,17 @@ Then:
 
 1. With a pinned `barcode`, only that exact product counts.
 2. Otherwise, a barcode among the **top three** results of **every** store wins, preferring the one ranked highest by the stores' own relevance. The match is `identical: true`. A shared barcode further down is usually a different kind of product: for bananas, whose top results have no barcode, it was banana milk.
-3. Otherwise, each store's most relevant in-stock result is used, with `identical: false`, and the client is asked to point out that the products differ.
+3. Otherwise, each store's most relevant eligible result is used, with `identical: false`, and the client is asked to point out that the products differ.
 
-Each offer's `lineTotal` is price × quantity. A fractional quantity means kilograms, so among the matching products, those a store sells per kilogram are preferred. This happens after the narrowing above, so a store that sells bananas only by the bunch offers the bunch, marked `INCOMPATIBLE_QUANTITY_BASIS`, rather than a veal cut that happens to be sold per kilogram. It is priced only for products sold per kilogram. `identical` is claimed only when every offer can be priced. For a product sold by unit or package, the offer is marked `excluded: "INCOMPATIBLE_QUANTITY_BASIS"` and left out of every total, listed under that store's `notComparable`. The cheapest qualifying Rami Levy multi-buy promotion is applied and named in `promotion`. Club-only and personal offers are shown as `clubOffer` but not applied.
+Explicit stockouts never qualify for the basket, a cheaper-store verdict or the nearest alternative. If the matching product is unavailable, its offer can report `inStock: false` and `excluded: "OUT_OF_STOCK"`. A past order's pinned product cannot override an explicit stockout. Offers with unknown stock can contribute to estimates.
+
+An explicit multipack request checks the number of units and the size of each one. For example, `6 יחידות 125 גרם`, `6×125 גרם` and `125 גרם × 6` all request six units of 125 g. The constraints report `count: 6`, `itemSize: "0.125 kg"` and total `size: "0.75 kg"`. One 750 g item and three 250 g items both fail this request. Confirm ambiguous pack descriptions before choosing a product. A number followed by a spaced percent sign such as `5 %` is a percentage.
+
+A fractional quantity means kilograms. The comparison prefers matching products priced per kilogram. A unit or package price with no applicable weight conversion gives `excluded: "INCOMPATIBLE_QUANTITY_BASIS"`. Each store lists excluded lines under `notComparable`. The item is `identical` only when every offer can be priced.
+
+For each store, the basket combines quantities of the same product with matching sale units, price, pack and promotion terms. The cheapest qualifying multi-buy applies to complete bundles. Remaining units cost the regular listed price. Two units for ₪15 plus one at ₪10 cost ₪25, even across several lines. Club and personal offers are excluded. A promotion with an `until` date applies through that day in Israel.
+
+Each offer's `lineTotal` is its share of the full store quote, proportional to the actual quantity purchased. The largest fractional remainders receive any remaining agorot. The server recalculates promotions for the common items, each split and the delivery plan. A line's `cheapestStore` compares its cost in the common basket, which may differ from the full store quote.
 
 The result contains:
 
@@ -112,12 +120,24 @@ The result contains:
 - `comparable`: totals over only the items every store has **like for like**, with `cheaperStore` and `difference`. This is the fair comparison. An item whose products differ in pack size (`0.5 kg vs 1 kg`), count (`18 vs 12 units`) or how they are sold (`kg vs unit`, `package vs unit`), whose prices are more than three times apart (`price 5.7× the other store's`), or five times per kg, litre or piece when both have a unit price (a premium brand can cost 3–4× the house brand per litre, and a bigger pack at the same price per kg is a size difference, `3.1 kg vs 1 kg`, not an outlier), whose weighed amounts differ by more than 2% (`0.6 kg vs 0.7 kg`, when a Shufersal pack does not come to the requested weight), or whose offer carries an `unrequested` variant or `lacks` a requested form, is marked `notEquivalent` and listed in `comparable.leftOut` with the reason. A price per kilogram, per item and per estimated package buy different amounts, so their bases must be the same. It still counts in each store's own total. Sizes that cannot be read on both sides are not treated as different.
 - Shufersal packaged produce (BY_PACKAGE with a weight range, such as tomatoes at 900–1100 g) is priced per kilogram, so it compares with Rami Levy's per-kg produce. The offer carries `packWeightKg` (the midpoint), `packPrice` and `packs`: the quantity in kg divided by the pack weight, rounded half up, at least one. `lineTotal` is packs × packPrice. Pass `packs` as the quantity to `add_basket_to_cart`.
 - A multipack is read as its total plus `packCount` and `itemSize`, whether written `6*1.5 ליטר` or `שישייה 1.5 ליטר`. A query for 1.5 L accepts it only when no single item fits, marked `unrequested` (`6×1.5 L`) on the offer and the item. The same six-pack in both stores is still `identical` and compared.
-- `overall`: the answer to "which store is cheaper". It adds to `comparable` the items whose products differ only in pack size or count, each compared by unit price at an equal amount (`items[].unitPriceComparison`: `perUnit`, `amount` and `amountLabel` (the smaller pack), `estimated: true`, each store's cost, `cheaperStore` and `difference`). It reports `itemsCompared` and `itemsInBasket`, each store's total, `cheaperStore`, `difference` and a `note` saying when unit-price lines are included and when less than half the basket could be compared. With estimates included, `likeForLike` (items, `cheaperStore`, `difference`) is the certain part and `estimated` the approximate one, and the note says when most of the difference is estimated (₪0.10 like for like, ₪77 estimated). When the estimates overturn `comparable`'s cheaper store, `decidedByEstimates` lists those lines and the note gives the like-for-like verdict, so one wrong-product estimate cannot flip the answer unnoticed. Items whose products are variants, price outliers or sold on different bases (kg vs unit) are not compared.
-- `split`: the total when every item is bought where it is cheapest, and `savingsOnCommonItems` against the cheapest single store. Items marked `notEquivalent` are left out and listed in `split.leftOut`. `split.withDelivery` adds one fee for each store the split orders from (`total`, `deliveryFees`, `stores`), and a note says when that makes splitting dearer than one store.
-- `overall.withDelivery`: each store's `overall` figure plus its delivery fee, with `cheaperStore` and `difference`.
+- `overall` combines `comparable` with unit-price estimates for products that differ only in pack size or count. Each `items[].unitPriceComparison` uses the smaller pack times the requested quantity. Three 12-packs compared with three 18-packs use 36 pieces on both sides. The store totals still price three whole packs each. The response includes `itemsCompared`, `itemsInBasket`, `cheaperStore`, `difference` and a `note`. The `likeForLike` and `estimated` fields separate those components. If estimates change the verdict, `decidedByEstimates` identifies the deciding lines. Variants, price outliers and different sale bases stay outside these estimates.
+- `split` prices a selection across stores before delivery, including lines available at just one store. `savingsOnCommonItems` compares only the common lines against the cheapest single store. `notEquivalent` lines appear in `split.leftOut`. The split may cover only part of the basket. `split.withDelivery` adds one fee for each store the split uses and retains its warnings about unmet minimums. A note flags any limited search.
+- `overall.withDelivery` adds the respective delivery fee to each store's comparison figure.
+- `deliveryPlan` looks for a complete selection of actual products, including fees, when delivery terms are requested. See [Delivery plans](#delivery-plans).
 - `notes`: club prices are excluded, a basket below a store's minimum order cannot be ordered there as it is, items with no Hebrew letters should be translated and compared again (their offers are marked `excluded: "UNTRANSLATED_QUERY"` and left out of every total, because a Latin `milk` finds a ₪2,499 `MAGENTA MILK`), weighed quantities are in kilograms, and some prices may be stale.
 
 A store that fails is reported in `stores`, and the other store is still priced.
+
+#### Delivery plans
+
+A plan with `status: "available"` covers every input line from the selected stores. It uses the basket's chosen offers and assigns each line to one store. It checks the minimum on each store's subtotal after promotions and adds delivery and service charges once per store used. Equal totals favor fewer stores, then a stable selection. The plan is a catalog estimate. It does not read an existing cart, reserve stock or guarantee a checkout price.
+
+- `items` gives each line's zero-based `index` in the basket, `store`, `productId`, sale `quantity`, `lineTotal` and any applied `promotion`. Packaged produce uses whole packs.
+- `stores` lists the selected stores and `parts` gives each subtotal, fee and total. `total` includes `deliveryFees`. `bestSingle` gives the best qualifying single-store total including delivery, or `null`.
+- `optimal: true` applies only to the considered offers, quantities and known fees. Up to 4,096 assignments are checked exhaustively. For larger searches, `limited: true` identifies a comparison of the single-store options and per-line selections with quantities and discounts rechecked. A cheaper plan may exist. Stores with unknown charges appear in `unknownFees` and cannot enter a plan.
+- `status: "incomplete"` lists `blockedItems` when a line is unavailable or requires confirmation. This includes mismatched packs, unverified constraints, substitutions by name from past orders and unrequested variants. Stale results are excluded from the plan.
+- `cart_limits` reports `cartLimits` when candidate assignments exceed static cart limits. These include 60 lines per store, 30 units or packs or 100 kg per Shufersal code, 0.5 kg steps at Shufersal and two decimal places for Rami Levy weights.
+- `below_minimum` indicates that the tested eligible orders fall short. `unknown_fees` means no complete plan could be priced with the known charges. `search_limited` means the limited search found no valid plan. None of these statuses recommends an order.
 
 #### Delivery fees and minimum orders
 
@@ -136,7 +156,8 @@ A past Shufersal order shows a single delivery line and no service fee, so none 
 
 - Shufersal orders are read with its `get_order`, and Rami Levy's with `rami_levy_list_orders` and `rami_levy_view_order`.
 - Each line is searched by barcode when it has one, including the inferred `729000` barcode of Shufersal's 7-digit codes. A store that does not stock that barcode is searched by the product's name, and its offer is marked `matchedBy: "name"`.
-- The order's own store keeps the product that was bought.
+- The order's own store keeps the product that was bought when its code is available. A same-name replacement requires confirmation and stays out of the delivery plan.
+- Each past-order line must include its product code, name and a positive quantity of at most 100 after weight conversion. An invalid line stops the comparison so a partial order cannot appear complete.
 - Shufersal's weighed and packaged lines are in grams in the order history (frozen salmon `1150`), so they are compared in kilograms (`1.15`).
 - The result carries `source` (store, order code, date and the total paid then) and `sourceLine` on each item. A note says that prices are today's, and that the paid total included delivery and the actual weights.
 
@@ -144,12 +165,14 @@ A past Shufersal order shows a single delivery line and no service fee, so none 
 
 How a product's price changed, per store. Give a `barcode` (every store), a `store` with a `productId`, or a saved `preference`. `days` sets the period: 90 by default, at most 365.
 
-For each store's product the tool returns the daily `series` and `current` price (with any promotion), plus:
-- `lowest` and `highest`, with their days;
-- `usualPrice`, the median before the latest day, and `vsUsual`, today's price minus it. A promotion with `vsUsual` at 0 or above is not a real discount;
-- `isLowestSeen` and `change30Days`.
+For each product the tool returns the daily `series`, `daysSeen`, the `lowest` and `highest` prices with their dates, and the latest observation as `current`. It marks `current` as stale when the latest day precedes today.
 
-Prices are recorded in the `prices` table of the database: one row per store, product and day, kept for 400 days. Every fresh search result is recorded, from any tool and any client. The HTTP server also searches every saved preference once a day, so the products the household buys build a history without anyone searching for them. A product that was never searched has no history yet.
+- `usualDays` counts observed days before the latest one. With at least one earlier day, `usualPrice` is their median. For an even count, average the two middle prices and round half an agora up. `vsUsual` subtracts that displayed median from the latest price. For example, earlier prices of ₪6 and ₪14 give a median of ₪10 and a difference of +₪1 at ₪11. A short history provides little evidence for judging a promotion.
+- `isLowestSeen` compares the latest price with the recorded minimum. `change30Days` compares it with the most recent observation at least 30 days earlier, when available.
+
+The `prices` table retains the latest live observation per catalog, product and Israeli calendar day for 400 days. Redisplaying an observation, including after midnight, leaves its original day and time unchanged. The HTTP preference tracker also searches saved preferences once a day when enabled.
+
+Explicitly selected accounts keep separate histories across sign-ins. This applies to product IDs, barcodes and saved preferences. Existing shared history stays in the shared catalog. The daily series for one account can include different branches if that account changes branch. The cache separates current sessions and branches.
 
 ### `add_basket_to_cart`
 
@@ -162,15 +185,18 @@ This tool adds several products to **one** store's real cart in a single call, u
 | `dry_run` | Preview only; the cart is not changed |
 | `idempotency_key` | Optional opaque key, 1–128 characters, for Rami Levy additions. Reuse it for the same logical request. |
 
-- **The server checks every product before anything is added, and a dry run uses exactly the same checks.** Each product is looked up in fresh search results (up to 15 minutes old), or else with a live search by its code. Rejected items get a stable code:
+- **A dry run checks the catalog and quantity rules without changing the cart.** A real write also checks the store's response. Rejected items get a stable code.
   - `PRODUCT_NOT_FOUND` for an unknown product,
   - `OUT_OF_STOCK`, including Rami Levy items not sold at the branch,
   - `ALREADY_IN_CART` for a Shufersal product sold by weight already in the cart, whose weight is changed in Shufersal's app. Units and packs already in the cart are raised by the requested amount instead,
   - `UNSUPPORTED_PRODUCT_ID` for anything that is not a Shufersal code; variant codes such as `P_7296073409441_42` are accepted,
   - `INVALID_QUANTITY` for a fractional quantity of an item sold by unit or pack, or a Shufersal weight that is not in 0.5 kg steps. Products sold by weight take their quantity in kilograms in both stores,
   - `PRODUCT_NOT_VERIFIED` for a Rami Levy product that cannot be found again. A product outside the 15-minute search cache is re-checked live: by the barcode it had when this server last saw it (from the price history, up to two days back), otherwise by that name or the given `name`. Rami Levy's catalog cannot be searched by product id, and a caller's name and price are never trusted on their own.
-- Each result line has a `status`. Shufersal returns `added`, `would-add` or `rejected`. A real Rami Levy request can also return `unverified`. The summary counts `requested`, `accepted`, `rejected` and `added`.
-- **Shufersal:** only the checked items go to the adapter's bulk `add_to_cart`, in one call. The adapter's per-line outcome is reported back. The adapter leaves a product that is already in the cart unchanged, so the server then raises it with `set_quantity` to the existing quantity plus the requested one, and confirms the new quantity in the returned cart (`cartQuantity`). A total above Shufersal's 30-unit limit is rejected as `INVALID_QUANTITY` and nothing is changed.
+- Results follow the original input order. Each line has a `status` of `would-add` (preview only), `added`, `rejected` or `unverified`. For real writes, `accepted` and `added` count confirmed input lines. Unresolved lines count toward `unverified` and keep `complete` false.
+- **Shufersal** groups valid lines by product code before calling `add_to_cart`. Previews and writes reject the entire group as `INVALID_QUANTITY` if it exceeds 30 units or packs, or 100 kg. A real write checks the store's returned quantity for the product and selling method. Each original line keeps its requested quantity and can report the same final `cartQuantity`.
+  - For units and packs already in the cart, the server uses `set_quantity` once per code. Starting with 5 and adding 2 and 3 gives one target of 10. A target above 30 is rejected before that call. Previews cannot check the starting quantity.
+  - An interrupted, ambiguous or mismatched result gives `unverified` with `CART_UNVERIFIED` and `safeToRetry: false`. The server stops further quantity updates. Check the cart in Shufersal before making another change. Never automatically resend an unverified addition.
+  - Concurrent `add_basket_to_cart` writes sharing the same Shufersal adapter instance in one process receive `CART_SYNC_IN_PROGRESS` while a change is running. The competing write is not sent. This guard does not cover separate processes, direct store tools or changes made in the retailer's app.
 - **Rami Levy:** the server supplies product names and prices. `listedAtBranch` reports catalog assortment. A listed offer still has `inStock: null` when shelf stock is unknown; it can be used for estimated prices. Differences from the request price are reported as `priceChanged`. An old catalog result returned as stale on lookup cannot authorize a write. Weighed quantities use kilograms with at most two decimal places. The adapter sends the whole cart in a single sync. A line listed in the sync response can carry `writeReportedAccepted: true` while its checkout state remains unverified.
 - Nothing is ordered or paid. Checkout happens in the store's app or site.
 
@@ -184,12 +210,38 @@ The combined MCP server uses the same cart journal for HTTP and stdio. Rami Levy
 
 - `IDEMPOTENCY_KEY_CONFLICT` means the account already used the key for different arguments or a different tool.
 - `CART_SYNC_IN_PROGRESS` means the account has a cart change running. Retry the same request with the same key after it finishes.
-- `CART_SYNC_UNKNOWN` means the store may have applied the change. Inspect the cart on the retailer's site before choosing the next action. The server will not resend the request with that key, including after a restart. An executor that exited mid-call releases the account for a new independent request.
+- `CART_SYNC_UNKNOWN` means the store may have applied the change. A lost response, an interrupted executor or a failure to save the result after sending can leave this state. An authorized replay with the same key and arguments never resends the change. The original caller can retrieve the saved response. Other authorized shoppers receive only the unknown-outcome error for that key.
+- `CART_RECONCILIATION_REQUIRED` means an earlier unknown outcome has paused new changes to this account. The new request was never sent. This also covers unkeyed changes, removals and clears. Reads, previews and other accounts remain available. An acknowledged write with `verification: "unverified"` due only to a missing independent read does not pause the account.
 - `CART_SYNC_UNAVAILABLE` means the journal was unavailable before the write. The server requires a durable reservation before contacting the adapter for a mutation. The server returns `INVALID_ARGUMENT` for a key supplied on a Shufersal request.
 
 Calls without a key are recorded and serialized with other writes, including `rami_levy_remove_item` and `rami_levy_clear_cart`. A dry run reserves no key. A completed journal write can carry an unverified storefront outcome. The journal records the account, caller ID, operation, timestamps and the safe fields needed for replay. A local rollback leaves the retailer outcome unknown.
 
 The guarantee covers combined processes on the same host sharing both the grocery database volume and the Rami Levy cart volume. Keep `grocery.db` and its adjacent `.cart-locks` directory on local storage. Linux uses the kernel advisory lock via `flock` (included in the Docker base image), and other platforms use a separate SQLite gate file. Direct calls to a standalone retailer adapter or edits on the retailer's website are outside this guarantee. The default Rami adapter runs its cart handlers in the combined process, so the account lock remains held after an MCP request times out until the handler finishes.
+
+#### Reconciling an unknown Rami Levy write
+
+The retailer receives a full cart replacement. A new addition from a stale local copy could erase a change that the retailer already applied. Only a local operator with access to the existing journal and adapter files can resume writes. The command has no MCP endpoint and sends nothing to the store.
+
+1. Ask everyone using this account to pause other changes. Confirm the active store account, branch and fulfillment method with its owner. From the repository root, use the same files and paths as the combined server. Get the pending operation ID with the read-only command below. A null ID means there is no pending operation. If a request is still running, wait for it to finish and check again.
+
+   ```sh
+   node server/src/reconcile-rami-cart.js --status --journal "$JOURNAL" --account "$STORE_ACCOUNT_ID"
+   ```
+
+2. Reload the retailer checkout and independently inspect **every** product ID and quantity. Compare them with the local `rami_levy_view_cart` result. A local view alone cannot establish the retailer's state. If the retailer has applied a change missing locally, preserve the differences and consult the owner. Only with their explicit agreement, manually align the cart in the retailer interface with the local copy. Reload and recheck the complete retailer cart. Leave writes paused if the owner wants to keep a difference or the context cannot be confirmed.
+3. Supply the fresh retailer snapshot on standard input from a protected file. The following synthetic example shows the required JSON shape. Use one entry per product, numeric quantities with up to two decimal places and `[]` only for a confirmed empty cart.
+
+   ```json
+   {"storeAccountId":"example-account","operationId":"example-operation","branch":"412","complete":true,"items":[{"productId":"101","quantity":1.25}]}
+   ```
+
+   ```sh
+   node server/src/reconcile-rami-cart.js --journal "$JOURNAL" --cart "$CART_DB" < "$RETAILER_SNAPSHOT"
+   ```
+
+4. Expect `{"resolved":true}` and recheck status. The command holds the account lock, checks the owner, operation, branch and mirror, and compares the entire cart. An exact match records the resolution while retaining the original journal and replay result. No write is retried. A mismatch keeps the account paused. There is no force option.
+
+Schema 10 gives the adapter's local copy a persistent identity at send time. For older operations, use the original account's configured adapter path and branch (`RAMI_LEVY_DB_PATH` and `RAMI_LEVY_STORE` where set), or its original isolated account directory. Schema 9 did not record the original mirror identity. Verify that context independently before recovery. Migration preserves unresolved history unless a later complete verified write established a new baseline.
 
 ### `server_info` and version reporting
 
@@ -272,7 +324,7 @@ The versioned SQLite journal lives in a private `.cart-changes-v1` directory app
 
 ### Search cache
 
-`search_all_stores` and `compare_basket` share an in-memory cache (`src/cache.js`), keyed by store, Rami Levy branch and query:
+`search_all_stores` and `compare_basket` share an in-memory cache (`src/cache.js`). Each key includes the store and query, with a separate context for the configured branch or selected account and session.
 
 - Each store is asked for a fixed batch of up to 20 results, so a cached search serves any `limit`.
 - Results are reused for 15 minutes, an empty result for only 1 minute: a store under load answers some searches with nothing, and that must not hide its products for long.
@@ -280,7 +332,9 @@ The versioned SQLite journal lives in a private `.cart-changes-v1` directory app
 - When Shufersal's direct search fails (a timeout or an expired session) and the adapter's search then finds nothing either, that is a store error, not an empty catalog.
 - Concurrent identical searches share one fetch, and each store runs at most 4 searches at once.
 - Carts, orders and status are never cached.
-- Each store's status includes `fetchedAt`, plus `cached: true` when the result came from the cache.
+- `fetchedAt` is the original observation time. A cache hit at any level sets `cached: true` and preserves the remaining lifetime. Stale observations stay stale until a new observation arrives. A basket reports the oldest observation time among its searches, including retries.
+- Product checks use the newest fresh observation in the same catalog, whether it came from a name or barcode query. Conflicting observations at the same time require another lookup.
+- Versioned catalog lookups request `lookupVersion: 1`, or the `X-Grocery-Lookup-Version: 1` header for batches. They return `value`, `fetchedAt`, `cached` and `stale`. Older callers still receive arrays. A reader receiving an array or an invalid time reports `stale: true` and `fetchedAt: null`, skips recording and requests a new observation on the next search.
 
 ### Language
 
@@ -297,7 +351,9 @@ Each adapter's tools are listed with their input schemas unchanged. Each name ca
 - Shufersal's 19 tools appear as `shufersal_<name>`, for example `shufersal_view_cart` and `shufersal_add_to_cart`.
 - Rami Levy's 10 tools already start with `rami_levy_` and keep their names.
 
-Calls are passed through as they are, with a 110-second timeout, which fits within the OpenAI tunnel's 120-second limit. Tool annotations are kept. Rami Levy's adapter declares none, so `src/config.js` marks its read tools `readOnlyHint` and its removal tools `destructiveHint`. Without that, ChatGPT would ask for confirmation even before a search. `search_all_stores` is marked read-only. The adapters' own server instructions are appended to this server's instructions. Those include Shufersal's rule that tools never check out or pay.
+Forwarded calls have a 110-second timeout. Tool annotations are kept. Rami Levy's adapter declares none, so `src/config.js` marks its read tools `readOnlyHint` and its removal tools `destructiveHint`. Without that, ChatGPT would ask for confirmation even before a search. `search_all_stores` is marked read-only. Grocery builds instructions from the same capabilities that determine the tool list. It omits adapter instructions. Read-only sessions offer no changes. A catalog with keyed Rami Levy additions enabled offers that single change and keeps preference writes disabled. In account routing mode refresh `tools/list` after a selection or grant change. Each call checks access again. Grocery cannot place orders or take payment.
+
+For basket delivery costs, use `deliveryPlan` only when its status is `available`. If `optimal` is false, a cheaper plan may exist. When the field is absent, check each store's minimum and fees before quoting `totalWithDelivery` or `overall.withDelivery`.
 
 ## Bridge for stdio clients
 
@@ -314,17 +370,23 @@ The bridge connects to `GROCERY_BRIDGE_URL` (default `http://127.0.0.1:8791/mcp`
 The server keeps its state in SQLite, `grocery.db` under `GROCERY_DATA_DIR` (the `grocery-data` volume in Docker), opened in WAL mode so the HTTP server and one-shot stdio runs can share it. `src/db/` holds:
 
 - `migrations.js`: numbered, append-only migrations, applied in order at start. The SQL avoids SQLite-only features (TEXT ids and timestamps, encrypted values as TEXT), so the database can move to PostgreSQL later with a new driver and a data copy.
-- the tables: `users`, `store_accounts` (one Shufersal or Rami Levy login, owned by the person who connected it), `store_access` (who may use which store account, as `owner`, `shopper` or `viewer`), `addresses`, `preferences` (per person), `carts` and `cart_syncs` (per store account, with idempotency keys), `audit_log` and `prices`;
+- the tables include `users`, `store_accounts` (one Shufersal or Rami Levy login, owned by the person who connected it), `store_access` (who may use which store account, as `owner`, `shopper` or `viewer`), `addresses`, `preferences` (per person), `carts`, `cart_syncs` (per store account, with idempotency keys), `cart_reconciliations` (pending and resolved operations), `audit_log` and `prices`
 - `vault.js`: envelope encryption for secrets and personal data. Each value gets its own random AES-256-GCM key, wrapped by the master key `GROCERY_MASTER_KEY`, which lives only in the server's environment. The row and field are bound as associated data, so a value copied elsewhere does not open. Retired keys in `GROCERY_MASTER_KEYS_OLD` keep old values readable after a rotation.
 - `bootstrap.js`: run at every start, it adds what is missing. Until sign-in arrives there is one person, the owner, with a store account for each configured store whose login still comes from the environment (`status: environment`). Older `preferences.json` and `price-history.db` files are imported once and renamed with `.imported`.
 
-Tool auditing uses `audit_log` for the tool, the store account, the outcome code, the duration and an optional summary. New search summaries contain store outcomes only. Entries are kept for 400 days. If the database cannot be opened, the server logs why and keeps working from the older preference and price files.
+Tool auditing uses `audit_log` for the tool, the store account, the outcome code, the duration and an optional summary. Search summaries contain store outcomes only. Cart audit rows use `outcome` for the result and `details.delivery` for `ok`, `tool_error` or `rpc_error`. A failed audit write leaves the client response unchanged. Entries are kept for 400 days. If the database cannot be opened, the server logs why and keeps working from the older preference and price files.
 
 ### MCP request diagnostics
 
 The combined server and its stdio bridge enable JSON diagnostics on stderr by default. Set `GROCERY_MCP_REQUEST_LOG=0` in the service or bridge environment to disable them. Each HTTP request to `/mcp` gets one `mcp_request` entry, including requests denied before the body is read. A batch gets one entry with `rpc: "batch"`. The two GET protected-resource metadata routes use `rpc: "oauth_metadata"`. Health checks and unrelated routes stay outside these diagnostics. The MCP method `server/discover` has its own category even if the SDK rejects the request. Logged HTTP responses carry a server-generated `x-grocery-request-id` when enabled.
 
 Each entry has UTC time (`at`), the request ID, version, commit, ingress, transport, RPC category, optional tool name from the shipped catalog, HTTP status, and outcome. Unknown methods and tool names use fixed values. A JSON-RPC error or tool result with `isError: true` can appear in an HTTP 200. A disconnect before completion is recorded as `aborted`. The diagnostics omit client-supplied IDs, arguments, response content, URLs, IP addresses and identity or credential data. SQLite audit keeps its own schema and retention policy.
+
+For a cart change, `mcp_request.outcome` describes technical delivery. The separate `cart_outcome` reports `preview`, `rejected`, `unknown`, `unverified`, `partial` or `verified` when a reply is observed. A delivered reply can describe an incomplete change. For basket additions, a verified result must match the requested store, mode, row count, product codes and quantities. Grocery checks the rows in memory and keeps these details out of diagnostics. A missing confirmation must never trigger an automatic repeat.
+
+Diagnostics recognize `plan_basket`, `preview_cart_change`, `apply_cart_change` and `get_cart_change` by name. This does not enable those tools. For `apply_cart_change`, `cart_outcome` can also be `not_sent` or `pending`. A verified result requires a matching v1 preview, a complete response and consistent observed quantities. A missing response or an access error that may have followed dispatch yields `unknown`. Preview identifiers and line details stay out of the log.
+
+The `rami_cart_sync` event keeps the request and operation IDs, timing, replay flag, adapter revision and allowlisted write outcomes. The former `lines` and `totals` are replaced by `counts` (added, removed, rejected, unverified and preview rows, up to 100 in total) and `totals_mismatch`. Product IDs, quantities and amounts stay out of diagnostics. Replay still uses the private cart journal.
 
 The process measures `elapsed_ms`, `auth_ms`, `read_parse_ms` and `sdk_ms` with a monotonic clock. Phases that never start are `null`. Stdio read and parse timing starts at the input chunk containing the end of the frame. For stdio responses the SDK interval runs to the stdout transport write. For notifications it runs to handoff. The bridge and the HTTP listener it calls each generate their own ID. On an authenticated Pi-to-Sentinel relay, `tools/list` and `tools/call` share the Pi ID with a `sentinel-peer` entry whose `dispatch_ms` measures backend processing. These intervals describe work within the server processes. Client, proxy and network delays outside those intervals require measurements at their respective endpoints.
 
@@ -423,7 +485,7 @@ Tools forwarded from the store adapters keep the adapters' own messages.
 
 ## Startup and failures
 
-- Before answering the client's `initialize`, the server starts all stores, with a limit of 40 seconds, so their tools and instructions can be included.
+- Before answering the client's `initialize`, the server starts all stores, with a limit of 40 seconds, so it can list the available tools.
 - A store that fails to start does not stop the server. Its error is the last line the adapter wrote to stderr, for example a missing variable. That error appears in search results, and the store is tried again on its next use. When it comes up later, its tools are added and the client is notified that the tool list changed.
 - If an adapter process exits, it is restarted on the next call.
 - The server exits when the client closes stdin, and stops its adapters. The SDK's stdio transport does not do this by itself, and the open adapter pipes would otherwise keep the process running.
@@ -552,13 +614,18 @@ It connects three Shufersal accounts through test HTTPS OIDC and local mTLS. The
 
 With store account routing enabled, `account_status` checks both stores by default. Pass `store` to check only `shufersal` or `rami-levy`, or `store_account_id` to check a selected account. The response retains `stores`, `warnings` and `checkedAt`. Each entry reports `code`, `state`, `loggedIn`, `expiresAt`, `message`, the account ID when known, and an `action` when available.
 
+`selection` distinguishes `explicit`, `default`, `none` and `unknown`. `loginSaved` can be true, false or null when unknown. `liveCheck` reports `verified`, `unchecked`, `missing`, `expired`, `rejected` or `unavailable`. Only verified access can yield `access: "read"` or `access: "write"`. Other states return `none` or `unknown`. `nextAction` suggests one step, such as checking the login, viewing the cart, previewing changes or contacting the owner. Use only actions in the current tool list.
+
+`select_store_account` saves a choice before checking readiness. Its `state: "ready"` confirms the binding and leaves the login unchecked. Call `account_status` even if the readiness check failed. A revoked account stays selected until the user explicitly changes it.
+
 | Code | Meaning |
 | --- | --- |
-| `ACCOUNT_CONNECTED` | The session is available. `loggedIn: true` records a successful live check. |
+| `ACCOUNT_CONNECTED` | A connection is saved. Only `loggedIn: true` records a successful live check. |
 | `ACCOUNT_EXPIRING` | The saved session expires in at most seven days. The threshold includes exactly seven days before expiry. |
 | `ACCOUNT_RECONNECT_REQUIRED` | The session is missing, expired, or the store explicitly refused it. `reason` identifies the case. The expiry instant counts as expired. |
 | `ACCOUNT_STATUS_UNAVAILABLE` | The check could not establish session health. Retry after the store or private link recovers. If Pi could not confirm a legacy binding, its ID is omitted. |
-| `ACCOUNT_ACCESS_REVOKED` | Access to the saved selection ended. Select an available account. |
+| `ACCOUNT_ACCESS_REVOKED` | Access to the saved selection ended. Select an available account if allowed, or contact the owner. |
+| `ACCOUNT_NOT_SELECTED` | At least one account is granted but none is selected. Follow `nextAction`. |
 | `ACCOUNT_CONNECTION_REQUIRED` | The personal Shufersal pilot can open a first connection for a user without a Shufersal grant or selection. Use `action.type: connect` and its HTTPS URL. |
 | `ACCOUNT_SELF_SERVICE_UNAVAILABLE` | A store has no connection for this user and self-service sign-in is unavailable. Ask the Grocery administrator about access. |
 
@@ -639,21 +706,26 @@ npm run lint       # ESLint
 
 The tests use stand-in adapters from `test/fixtures/`, so they need no credentials or network access:
 
+- `catalog-observations.test.js` and `history.test.js` cover observations across midnight, cache refills and failures, compatible lookup formats, conflicting prices, isolated account histories and median rounding.
 - `normalize.test.js` covers size, price, barcode and promotion parsing, both stores' result shapes, weighed items, error reporting, sorting and barcode grouping. The cases come from live search results.
 - `http.test.js` runs the server in HTTP mode with stdin closed. It also checks catalog search against a local stand-in for the catalog API, including the store and User-Agent sent and the barcode pairing. It covers listing tools and annotations, search, two clients sharing one store process, 404, 405, 400 and a foreign `Host` header, and read-only mode.
 - `shufersal-search.test.js` covers cookie matching (domain, path, expiry, secure), the direct search against a local stand-in, raw result mapping, promotion parsing, Rami Levy branch stock, and falling back to the adapter.
 - `accounts.test.js` covers token expiry, warning thresholds, which errors count as login failures, and live status checks for healthy, logged-out, failing and hung stores, where a hung or failing probe reports `unknown` and leaves no lasting warning. `http.test.js` also runs `account_status` and the warnings end to end, and runs the bridge with a stdio client, including exit on disconnect and an unreachable server.
 - `preferences.test.js` and `order.test.js` cover preference storage, validation and resolution into baskets, and both stores' cart paths, including failures, refused products and dry runs.
 - `basket.test.js` covers the cache (TTL, stale fallback, merged loads), the concurrency limiter, match selection, promotion pricing, basket totals and a failing store.
+- `basket-pricing.test.js` checks stock, pack counts, weight validation, promotion expiry, proportional allocation and subset pricing. `delivery-plan.test.js` compares small synthetic baskets against an independent exhaustive search and checks incomplete and limited searches.
+- `basket-constraints.test.js` checks multipack size and count, decimal rounding at half a pack, and the handling of missing product codes and invalid lines in past orders.
 - `matching.test.js` replays live search results from both stores, saved on 2026-11-25 in `fixtures/catalog-2026-11-25.json`, through `compare_basket`. It checks the product-matching cases from the 0.6.1 QA review (GROC-001 to GROC-006): no veal for bananas or glassware for water, strict percentages, no unrequested variants, and no cheapest store or split total for items that are not like for like.
 - `http-server.test.js` and `rami-catalog.test.js` test the HTTP listener and the catalog client in process, including error paths such as challenge pages, HTTP errors, refused connections and timeouts.
-- `server.test.js` starts real child processes. It covers startup failure messages, restart after an adapter exits, partial results when one store fails or hangs, tool forwarding and prefixes, instruction pass-through, and exit when stdin closes.
+- `server.test.js` starts real child processes. It covers startup failure messages, restart after an adapter exits, partial results when one store fails or hangs, tool forwarding and prefixes, exclusion of adapter instructions, and exit when stdin closes.
+- `capabilities.test.js` checks tool visibility and refusals, account status, revocation during a check, evidence for cart outcomes and diagnostic privacy.
 
 ## Files
 
 | File | Purpose |
 |---|---|
 | `src/index.js` | Entry point: starts the stores, then serves stdio or HTTP, and handles shutdown |
+| `src/tool-outcomes.js`, `src/mcp-request-log.js` | Classify tool results and emit bounded request and cart diagnostics |
 | `src/app.js` | Builds an MCP server: tool listing with annotations, read-only filtering, call routing and instructions |
 | `src/sentinel.js`, `src/pi-gateway.js`, `src/catalog-rpc.js`, `src/cart-rpc.js` | Private MCP and dedicated catalog and keyed cart RPC |
 | `src/sentinel-backup.js` | SQLite online backup, encryption, verification and restore |
@@ -663,12 +735,14 @@ The tests use stand-in adapters from `test/fixtures/`, so they need no credentia
 | `src/cart-changes.js`, `src/cart-change-checks.js`, `src/cart-change-scope.js`, `src/approved-cart.js`, `src/db/cart-changes.js` | V1 tool contracts, price and cart checks, adapter context, guarded execution and durable reservations |
 | `src/stores.js` | `StoreClient`: one adapter process, with startup, restart and stderr capture |
 | `src/search.js` | `search_all_stores`, per-store cached search and barcode grouping |
-| `src/basket.js` | `compare_basket`: match selection, promotion pricing and totals |
+| `src/basket.js` | Basket matching, comparison, totals and delivery plan |
+| `src/basket-pricing.js` | Group pricing, allocation in agorot and bounded search across store assignments |
 | `src/delivery.js` | Delivery fees and minimum orders: configured, read live from Shufersal's slot list, or the store's published figures |
 | `src/match.js` | Word matching shared by search and baskets: query terms, unit words, abbreviations, unrequested variants and choosing the best candidates |
 | `src/accounts.js` | `account_status`, Rami Levy token expiry and remembered login failures |
 | `src/bridge.js` | stdio-to-HTTP relay for clients such as Claude Desktop |
 | `src/order.js` | `add_basket_to_cart`: one bulk add per store |
+| `src/shufersal-cart.js` | Groups repeated Shufersal additions and verifies returned cart quantities |
 | `src/preferences.js` | Household preference store and its three tools |
 | `src/web/` | The account page: profile, address and store logins, with its listener guard, CSRF and page markup |
 | `src/shufersal-session.js` | Reads and writes the Shufersal adapter's cookie jar for the session vault |
@@ -677,11 +751,13 @@ The tests use stand-in adapters from `test/fixtures/`, so they need no credentia
 | `src/history.js` | Price history: SQLite recording, `price_history` and the daily preference tracker |
 | `src/version.js` | Version from `package.json`, and build info: commit, build date, image tag and upstream commits |
 | `src/cache.js` | Search cache with stale fallback, and the per-store concurrency limiter |
+| `src/catalog-lookup.js` | Versioned lookups, cache contexts and public error handling |
 | `src/normalize.js` | Converts each store's results to the shared shape, and parses sizes, prices, barcodes and promotions |
 | `src/shufersal-search.js` | Direct Shufersal search with the adapter's saved session, read-only |
 | `src/rami-catalog.js` | Client for Rami Levy's public catalog search |
 | `src/rami-cart.js` | Runs the pinned adapter's Rami Levy cart handlers and captures the sync outcome |
 | `src/rami-cart-confirmation.js` | Checks independent snapshots, reconciles proven quantities and reports verification |
+| `src/reconcile-rami-cart.js` | Local operator command to compare a complete retailer snapshot and resolve an uncertain cart write |
 
 `src/app.js` uses the SDK's low-level `Server` class to publish the adapters' JSON Schemas. The combined server adds `idempotency_key` to the supported Rami Levy write tools.
 

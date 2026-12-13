@@ -297,8 +297,10 @@ test('cart diagnostics reuse the journal operation ID and never include private 
   assert.equal(first.operation_id, retry.operation_id);
   assert.equal(first.operation_id, f.db.prepare('SELECT id FROM cart_syncs').get().id);
   assert.deepEqual([first.replay, retry.replay, first.write_outcome, first.write_http_status], [false, true, 'acknowledged', null]);
-  assert.deepEqual([first.lines[0].productId, first.lines[0].requestedQuantity, first.lines[0].serializedCartQuantity], ['4', 0.5, '0.50']);
-  assert.doesNotMatch(lines.join(''), /private-|synthetic-cart-product/);
+  assert.deepEqual(first.counts, { added: 1, removed: 0, rejected: 0, unverified: 0, preview: 0 });
+  assert.deepEqual(retry.counts, first.counts);
+  assert.equal(first.outcome, 'verified');
+  assert.doesNotMatch(lines.join(''), /private-|synthetic-cart-product|productId|quantity|"lines"|"totals"|subtotal/i);
   const original = process.env.GROCERY_MCP_REQUEST_LOG;
   process.env.GROCERY_MCP_REQUEST_LOG = '0';
   try { await withMcpRequestId(randomUUID(), () => f.call(basket, args)); } finally {

@@ -224,9 +224,11 @@ test('one Pi peer routes two Rami accounts through Sentinel and restores both te
   expectError(await call('second', add, basket(A)), 'FORBIDDEN', A);
   assert.equal(events.length, beforePlain);
 
-  assert.deepEqual(parsed(await choice('first', A)), { store: rami, storeAccountId: A, state: 'ready' });
+  assert.deepEqual(parsed(await choice('first', A)), { store: rami, storeAccountId: A, state: 'ready',
+    selection: 'explicit', loginSaved: null, liveCheck: 'unchecked', access: 'unknown', nextAction: 'check_status' });
   await verifyView('first', A, initial.A);
-  assert.deepEqual(parsed(await choice('first', B)), { store: rami, storeAccountId: B, state: 'ready' });
+  assert.deepEqual(parsed(await choice('first', B)), { store: rami, storeAccountId: B, state: 'ready',
+    selection: 'explicit', loginSaved: null, liveCheck: 'unchecked', access: 'unknown', nextAction: 'check_status' });
   await verifyView('first', B, initial.B);
   assert.equal(parsed(await choice('first', A)).state, 'ready');
   const tools = (await rpc('first', 'tools/list')).tools;
@@ -300,6 +302,17 @@ test('one Pi peer routes two Rami accounts through Sentinel and restores both te
   const activeSearch = parsed(await call('first', 'search_all_stores', { query: products.X.name }));
   assert.equal(activeSearch.stores[rami].ok, true);
   assert.ok(activeSearch.results.some(item => item.store === rami));
+  const priceArgs = { store: rami, productId: products.X.productId };
+  const prices = async who => parsed(await call(who, 'price_history', priceArgs)).products;
+  const priceSearch = who => call(who, 'search_all_stores', { stores: [rami], query: products.X.productId });
+  await priceSearch('first');
+  await priceSearch('second');
+  assert.equal((await prices('first'))[0].current.price, products.X.price);
+  assert.equal((await prices('second'))[0].current.price, products.X.price + 1.25);
+  assert.deepEqual(await prices('owner'), [], 'selected catalog prices stay out of shared history');
+  await priceSearch('owner');
+  assert.equal((await prices('owner'))[0].current.price, products.X.price);
+  assert.equal(parsed(await priceSearch('first')).stores[rami].cached, true);
   registryDown = true;
   const mixedStatus = parsed(await call('first', 'account_status'));
   assert.equal(mixedStatus.stores[rami].storeAccountId, A);
@@ -339,6 +352,8 @@ test('one Pi peer routes two Rami accounts through Sentinel and restores both te
     saveSession(aDb, vault, A, session(A), { expiresAt: expires(2) });
   } finally { aDb.close(); }
   assert.equal(parsed(await choice('first', A)).state, 'ready');
+  assert.equal((await prices('first'))[0].current.price, products.X.price, 'history survives login renewal');
+  assert.equal(parsed(await priceSearch('first')).stores[rami].cached, undefined, 'a renewed session gets a fresh catalog');
   cutReply = true;
   const lost = basket(A, products.Y, keys.loss);
   proof.codes.droppedResponse = expectError(await call('first', add, lost), 'CART_SYNC_UNCONFIRMED', A);

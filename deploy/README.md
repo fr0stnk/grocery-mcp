@@ -28,7 +28,7 @@ Pi's `grocery-http` and Sentinel's `sentinel` Compose services send structured M
 
 Set `GROCERY_MCP_REQUEST_LOG=0` in the relevant project's environment to disable diagnostics on that service. To disable them on both sides, set it on both hosts. The stdio launcher and bridge write to the invoking client's stderr, whose retention is controlled by that client. The documented `docker compose run --rm` launcher removes the one-shot container and its Docker logs when it exits. [Fields and timing](../server/README.md#mcp-request-diagnostics)
 
-Pi cart logs use `event: "rami_cart_sync"` and share the authenticated MCP `request_id`. The journal's `operation_id` stays the same across replays. The record includes the adapter commit, write and verification outcomes, elapsed time, separate totals and up to 100 numeric product IDs with safe quantity and stock evidence. HTTP status and reason fields contain only values surfaced by the adapter. Its successful sync interface currently omits HTTP status and the retailer's business status. Logs exclude account references, product names, addresses and raw request or response bodies. The same switch controls these records.
+Cart logs use `event: "rami_cart_sync"` and share the MCP `request_id`. The journal's `operation_id` stays the same across replays. The event includes the adapter commit, write and verification outcomes, elapsed time, aggregate `counts` for up to 100 rows and a `totals_mismatch` flag. It omits the former `lines` and `totals` fields, product identifiers, quantities, amounts, account details and raw payloads. The same diagnostics switch controls these records. See [request and cart outcomes](../server/README.md#mcp-request-diagnostics).
 
 ## Private Sentinel and Pi deployment
 
@@ -110,7 +110,7 @@ Verify the held command returns `DEPLOY_BLOCKED`. Keep the mode in `cutover` for
 
 #### Guard the Pi database during cutover
 
-The guard persists in the source SQLite file and applies to existing and new connections. It protects users, identities, grants, preferences, delivery addresses, prices, audit rows, and store account identity and metadata. Existing store accounts can still update connection status, encrypted sessions, and verification fields. Local carts and their journal stay writable. The command supports Grocery schema versions 3 through 9 and rejects incomplete guard state.
+The guard persists in the source SQLite file and applies to existing and new connections. It protects users, identities, grants, preferences, delivery addresses, prices, audit rows, and store account identity and metadata. Existing store accounts can still update connection status, encrypted sessions, and verification fields. Local carts and their journal stay writable. The command supports Grocery schema versions 3 through 10 and rejects incomplete guard state.
 
 For a rehearsal, use a disposable copy. In an agreed cutover, first drain the old ingress and in-flight store operations, stop the old central writers, and take the agreed snapshot. Run the command inside the pinned Grocery image from `/app/server` with the intended SQLite volume. These examples use a rehearsal database.
 
@@ -156,7 +156,9 @@ The [local stand](../server/README.md#personal-account-stand) starts its own TLS
 
 Deploy the matching Pocket ID passkey-handoff build and the mail relay that supports HTML and plain text before switching on enrollment. On the issuer, set `GROCERY_ENROLLMENT_CLIENT_ID` to the dedicated confidential Grocery client with its one HTTPS account callback, enabled PKCE and a single enrollment group. The broker requires the issuer to acknowledge marked enrollment codes. Confirm the full browser path with both email options on a test issuer first.
 
-Before upgrading a Pi from schema 8 to 9, stop writes long enough to make a consistent copy of the Pi SQLite database. Keep the original schema-8 volume for pre-intake rollback. Migrate a separate copy and verify the central-write guard, store-account IDs, cart quantities and operation journal before admitting client traffic. The old guard rejects schema 9. After the new Pi handles live writes, keep the current database and adapter volumes. To halt new registration, close enrollment on Sentinel while preserving sign-in. Recover a store service with an image that supports schema 9 and the guarded Pi topology. Keep current data throughout recovery.
+Before upgrading to schema 10, pause writes and make consistent copies of the SQLite journal and adapter volumes. Keep the original volumes for rollback until the upgraded service accepts writes. Migrate a separate copy and verify the central write guard, store account IDs, cart quantities, journal and pending reconciliations before admitting client traffic. The previous guard rejects schema 10. After live writes begin, retain the current database and adapter volumes together and recover with a schema-10-compatible image. Reverting only the journal or only the cart can lose pending reconciliation state. See [Rami Levy cart recovery](../server/README.md#reconciling-an-unknown-rami-levy-write).
+
+To halt new registration, close enrollment while preserving sign-in.
 
 Start with `GROCERY_PUBLIC_REGISTRATION=0` on the account and Sentinel peer services and `GROCERY_PUBLIC_ENROLLMENT=0` on the account service. Use `GROCERY_STORE_ACCOUNT_ROUTING=1` and matching Grocery images on Pi and Sentinel. The first flag lets previously enrolled identities use the account page and MCP. The second opens enrollment and permits an unfinished enrollment callback to create a Grocery profile. Pocket ID open signup stays disabled. [Environment example](sentinel-account.env.example)
 

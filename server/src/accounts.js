@@ -6,15 +6,13 @@ const AUTH_ERROR = /auth_expired|not signed in|sign(ed)? ?in|log ?in|unauthori[s
 
 /** Where to renew when the account page is enabled: logins are kept there, not in .env. */
 const RENEW_ON_PAGE = {
-  shufersal: 'Ask the owner to connect Shufersal again on the server\'s account page (/account): they log in there with the password, which is used once and not stored.',
-  'rami-levy': 'Ask the owner to reconnect Rami Levy on the server\'s account page (/account) by pasting a new "Copy as cURL" from a logged-in browser. Search keeps working meanwhile; carts and orders need the login.',
+  shufersal: 'Ask the owner to reconnect Shufersal on the account page (/account).',
+  'rami-levy': 'Ask the owner to reconnect Rami Levy on the account page (/account). Search remains available.',
 };
 
 const RENEW = {
-  shufersal:
-    'The server signs in again with the saved Shufersal password by itself. If it keeps failing, Shufersal may be asking for a captcha or SMS code: sign in once through the adapter\'s browser login or import a session, as described in the README.',
-  'rami-levy':
-    'Capture new Rami Levy tokens from a logged-in browser (DevTools, Copy as cURL) and save them with scripts/set_rami_levy_tokens.py, as described in the README. Search keeps working meanwhile; carts and orders need the login.',
+  shufersal: 'Ask the owner to check the Shufersal login using the server setup instructions in the README.',
+  'rami-levy': 'Ask the owner to follow the server setup instructions for scripts/set_rami_levy_tokens.py. Search remains available.',
 };
 
 export const ACCOUNT_TOOL = {

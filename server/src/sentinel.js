@@ -1,7 +1,9 @@
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { AccountMonitor } from './accounts.js';
 import { createGroceryServer } from './app.js';
+import { remoteSearch } from './catalog-lookup.js';
 import { CATALOG_PATH, CATALOG_STORES, createCatalogClient, listenPort, tailnetAddress } from './catalog-rpc.js';
 import { CART_PATH, createCartClient } from './cart-rpc.js';
 import { STORE_DEFS } from './config.js';
@@ -28,9 +30,9 @@ export async function startSentinel({ port, file, catalog, remoteCart = null, re
     const preferences = new DbPreferenceStore(db, owner.id);
     const history = new PriceHistory(undefined, { db });
     const stores = CATALOG_STORES.map(id => ({
-      id, label: STORE_DEFS[id].label, tools: [],
+      id, label: STORE_DEFS[id].label, tools: [], cacheKey: 'gateway:' + randomUUID(),
       get client() { return catalog.connected; },
-      search: { maxLimit: 20, run: ({ query }) => catalog.request({ kind: 'lookup', store: id, query }) },
+      search: remoteSearch(query => catalog.request({ kind: 'lookup', store: id, query })),
     }));
     const monitor = new AccountMonitor({ env: {} });
     monitor.status = async () => {
@@ -60,7 +62,7 @@ export async function startSentinel({ port, file, catalog, remoteCart = null, re
         return { ok: sqlite.ok, mcp: true, sqlite, pi: await catalog.health(), ...(remoteCart ? { ramiCart: true } : {}) };
       },
     });
-    recordSearchesWith(items => history.record(items));
+    recordSearchesWith((items, observation) => history.record(items, observation));
     server.on('close', () => {
       recordSearchesWith(null);
       db.close();
@@ -99,7 +101,7 @@ export async function startSentinelPeer({ file, peer, requestPi = createPeerClie
       const account = accounts.get(request?.op);
       return account ? account(request) : logSentinelDispatch(request, dispatchTools, traceOptions);
     });
-    recordSearchesWith(items => history.record(items));
+    recordSearchesWith((items, observation) => history.record(items, observation));
     server.on('close', () => {
       recordSearchesWith(null);
       cartChanges?.close();
