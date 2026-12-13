@@ -4,25 +4,19 @@ on:
   push:
     branches: [main]
     tags: ["v*"]
-    # Only changes that affect the images. GitHub ignores path filters for tag pushes.
-    paths:
+    # GitHub ignores path filters for tag pushes.
+    paths: &image-paths
       - Dockerfile
       - .dockerignore
       - .gitmodules
       - "server/**"
       - "!server/**/*.md"
       - "upstream/**"
+      - scripts/release_manifest.py
+      - scripts/tests/test_release_manifest.py
       - .github/workflows/images.yml
   pull_request:
-    # Only changes that affect the images. GitHub ignores path filters for tag pushes.
-    paths:
-      - Dockerfile
-      - .dockerignore
-      - .gitmodules
-      - "server/**"
-      - "!server/**/*.md"
-      - "upstream/**"
-      - .github/workflows/images.yml
+    paths: *image-paths
   workflow_dispatch:
 
 concurrency:
@@ -41,20 +35,27 @@ jobs:
         shell: bash
         working-directory: server
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - &checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: server/package-lock.json
+      # Deploy listens for successful v* pushes. Invalid tags must fail the run.
       - name: Check that a release tag matches server/package.json
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: github.ref_type == 'tag' || github.event.deleted
+        working-directory: .
+        env:
+          DELETED: ${{ github.event.deleted }}
         run: |
-          version=$(node -p "require('./package.json').version")
-          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
-            echo "::error::Tag $GITHUB_REF_NAME does not match server/package.json version $version"
-            exit 1
-          fi
+          test "$DELETED" != true
+          python3 scripts/release_manifest.py check
+      - name: Test release verification and deployment safeguards offline
+        working-directory: .
+        run: python3 -m unittest discover -s scripts/tests -v
       - run: npm ci
       - run: npm run lint
       - name: Test with coverage thresholds
@@ -69,99 +70,59 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
-  # A release tag points at a commit that main already built: reuse those
-  # images instead of building the same commit again. The main run usually
-  # starts at the same moment, so wait for it to publish first.
-  retag:
-    name: Reuse the main build
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: test
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      packages: write
-    outputs:
-      reused: ${{ steps.retag.outputs.reused }}
-    steps:
-      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
-      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Wait for the commit's images, then tag them with the version
-        id: retag
-        env:
-          OWNER: ${{ github.repository_owner }}
-          SHA: ${{ github.sha }}
-        run: |
-          version="${GITHUB_REF_NAME#v}"
-          source="sha-${SHA::7}"
-          targets="grocery rami-levy shufersal tunnel"
-          deadline=$(( $(date +%s) + 1800 ))
-          for target in $targets; do
-            until docker buildx imagetools inspect "ghcr.io/$OWNER/grocery-mcp-$target:$source" >/dev/null 2>&1; do
-              if [ "$(date +%s)" -ge "$deadline" ]; then
-                echo "::notice::No $source image for $target after 30 minutes; building instead"
-                echo "reused=false" >> "$GITHUB_OUTPUT"
-                exit 0
-              fi
-              sleep 20
-            done
-          done
-          for target in $targets; do
-            image="ghcr.io/$OWNER/grocery-mcp-$target"
-            docker buildx imagetools create -t "$image:$version" "$image:$source"
-            echo "$image:$version -> $source"
-          done
-          echo "reused=true" >> "$GITHUB_OUTPUT"
-          echo "### Reused the main build $source for $GITHUB_REF_NAME" >> "$GITHUB_STEP_SUMMARY"
-
   image:
-    needs: [test, retag]
-    # Branches and pull requests build; a release tag builds only when there was nothing to reuse.
-    if: always() && needs.test.result == 'success' && (needs.retag.result == 'skipped' || needs.retag.outputs.reused != 'true')
+    needs: test
+    if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main')
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      packages: write
-    strategy:
+    env:
+      DOCKER_BUILD_RECORD_UPLOAD: "false"
+    strategy: &targets
       fail-fast: false
       matrix:
         target: [grocery, rami-levy, shufersal, tunnel]
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - &sources
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          persist-credentials: false
           submodules: recursive
-      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
-      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
-      - if: github.event_name != 'pull_request'
-        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Collect build metadata
+      - &qemu
+        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
+      - &buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - &metadata
+        name: Collect build metadata
         id: build
         run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          for module in rami-levy-mcp shufersal-cart; do
+            test "$(git -C "upstream/$module" rev-parse HEAD)" = "$(git rev-parse "$GITHUB_SHA:upstream/$module")"
+          done
           echo "date=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
           echo "rami=$(git -C upstream/rami-levy-mcp rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           echo "shufersal=$(git -C upstream/shufersal-cart rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-      - id: meta
+      - &tags
+        id: meta
         uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5.10.0
         with:
           images: ghcr.io/${{ github.repository_owner }}/grocery-mcp-${{ matrix.target }}
           tags: |
-            type=raw,value=latest,enable={{is_default_branch}}
+            type=raw,value=latest,enable=${{ env.PUBLISH_LATEST == 'true' }}
             type=sha,prefix=sha-
-            type=semver,pattern={{version}}
+            type=sha,format=long,prefix=sha-
             type=ref,event=pr
-      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+          labels: |
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            io.grocery-mcp.target=${{ matrix.target }}
+      - &build
+        id: image
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: .
           target: ${{ matrix.target }}
           platforms: linux/amd64,linux/arm64
-          push: ${{ github.event_name != 'pull_request' }}
+          push: ${{ github.job == 'publish' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
@@ -171,3 +132,100 @@ jobs:
             GROCERY_UPSTREAM_SHUFERSAL=${{ steps.build.outputs.shufersal }}
           cache-from: type=gha,scope=${{ matrix.target }}
           cache-to: type=gha,scope=${{ matrix.target }},mode=max
+
+  publish:
+    needs: test
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    strategy: *targets
+    steps:
+      - name: Keep older main reruns from moving latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$GITHUB_REF" = refs/heads/main
+          head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')
+          [[ "$head" =~ ^[0-9a-f]{40}$ ]]
+          if [ "$head" = "$GITHUB_SHA" ]; then
+            echo "PUBLISH_LATEST=true" >> "$GITHUB_ENV"
+          fi
+      - *sources
+      - *qemu
+      - *buildx
+      - &login
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - *metadata
+      - *tags
+      - *build
+      - name: Record the index digest returned by this build
+        env:
+          DIGEST: ${{ steps.image.outputs.digest }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          printf '%s %s %s\n' "$GITHUB_SHA" "$TARGET" "$DIGEST" > "$RUNNER_TEMP/candidate.txt"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: candidate-${{ matrix.target }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/candidate.txt
+          retention-days: 14
+          if-no-files-found: error
+
+  verify:
+    name: Verify the successful main build
+    needs: test
+    if: &release-push github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      packages: read
+    outputs:
+      manifest: ${{ steps.verify.outputs.manifest }}
+    steps:
+      - *checkout
+      - *buildx
+      - *login
+      - id: verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/release_manifest.py verify
+
+  retag:
+    name: Publish verified digests under the version
+    needs: [test, verify]
+    if: *release-push
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - *checkout
+      - *buildx
+      - *login
+      - env: &release-env
+          GH_TOKEN: ${{ github.token }}
+          VERIFIED_MANIFEST: ${{ needs.verify.outputs.manifest }}
+        run: python3 scripts/release_manifest.py retag
+
+  release:
+    name: Publish the GitHub release and manifest
+    needs: [test, verify, retag]
+    if: *release-push
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: read
+    steps:
+      - *checkout
+      - *buildx
+      - *login
+      - env: *release-env
+        run: python3 scripts/release_manifest.py release

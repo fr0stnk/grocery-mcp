@@ -68,7 +68,13 @@ release_commit=$(gh pr view "$release_pr" --json mergeCommit --jq '.mergeCommit.
 git merge-base --is-ancestor "$release_commit" origin/main
 ```
 
-Once the ancestry check succeeds and CI for that exact commit is green, create its version tag and push the tag:
+Confirm the ancestry check and CI for that exact commit. **Test and publish images** must have a successful `main` run with all four candidate artifacts from the same attempt. The workflow requests 14 days of retention. A build from before the verifier was introduced has no eligible evidence.
+
+- If the path filter skipped the build and `main` still points to the commit, select **Actions → Test and publish images → Run workflow → main**. Confirm the run's full commit before tagging.
+- If a build failed or the artifacts expired, rerun **all jobs** of that commit's latest eligible `main` run. If a rerun is unavailable, dispatch the workflow on `main` while it still points to that commit. Each target checks the current `main` head before including `latest`. A failed lookup stops that target. The branch can still advance during a build, so use the verified digests for releases.
+- If there is no eligible run and `main` has advanced, prepare a new release commit through a pull request. Keep published tags fixed. A conflicting version requires investigation and a new version.
+
+Once all checks pass, create the version tag for the verified commit and push it.
 
 ```sh
 version=$(git show "${release_commit}:server/package.json" | node -p "JSON.parse(require('node:fs').readFileSync(0, 'utf8')).version")
@@ -76,7 +82,7 @@ git tag -a "v$version" "$release_commit" -m "Release v$version"
 git push origin "refs/tags/v$version"
 ```
 
-The tag starts image publication and the release workflow. The paired Sentinel and Raspberry Pi deployment uses the [two-host rollout procedure](deploy/README.md).
+The tag starts verification, image promotion by digest and GitHub release publication in the same workflow. Check the attached [release manifest](scripts/README.md#release-verification). Deployment has separate controls and checks.
 
 ## Images
 

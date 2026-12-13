@@ -196,24 +196,19 @@ With the guard and the cutover backend enabled, Pi verifies signed-in clients an
 - **Server:** ESLint, then the tests with coverage thresholds. The coverage table goes to the run summary.
 - **Scripts:** the helper scripts' unit tests on Python 3.10 to 3.13.
 
-[`.github/workflows/images.yml`](.github/workflows/images.yml) runs on pushes and pull requests that change the `Dockerfile`, `.dockerignore`, the server code, the pinned integrations or the workflow itself. Documentation, compose files and scripts do not trigger a build. Version tags and manual runs always do. Each run:
+[`Test and publish images`](.github/workflows/images.yml) runs on changes to image inputs, pinned integrations, the release verifier, its tests or the workflow. A version tag push always triggers it. The checks include server lint, tests with coverage thresholds and the offline script tests.
 
-1. It runs the server tests.
-2. It builds the `grocery`, `rami-levy`, `shufersal` and `tunnel` images for amd64 and arm64.
-
-Pushes to `main` publish the images as `ghcr.io/fr0stnk/grocery-mcp-<image>`, tagged `latest` and `sha-<commit>`. `v*` tags also publish a version tag: a release commit is already built by its push to `main`, so the tag run waits for that build's `sha-<commit>` images and adds the version tag to them in seconds instead of building the same commit again. It builds only when there is nothing to reuse. Pull requests only test and build.
+Pull requests build `grocery`, `rami-levy`, `shufersal` and `tunnel` for `linux/amd64` and `linux/arm64` without publishing. A successful build on `main` publishes `ghcr.io/fr0stnk/grocery-mcp-<image>` with `sha-<short-commit>` and `sha-<full-commit>` tags. The current `main` head also gets `latest`. Each build records the OCI index digest returned by the registry in a GitHub Actions artifact.
 
 The compose files use these images by default. `GROCERY_IMAGE_TAG` pins a tag, for example `sha-1a2b3c4`. `GROCERY_IMAGE_PREFIX` points to another registry or to local names.
 
 ### Releases
 
-Versions follow `MAJOR.MINOR.PATCH`. The rules and release steps are in [CONTRIBUTING.md](CONTRIBUTING.md#versioning-and-releases). Pushing a version tag publishes a release:
+Before pushing `vMAJOR.MINOR.PATCH`, confirm that the exact commit passed **Test and publish images** on `main`. The workflow requests 14 days of retention for its four digest artifacts. If a path filter skipped the build, the build failed, or its artifacts expired, follow the [main build and release steps](CONTRIBUTING.md#versioning-and-releases) to obtain a fresh successful run.
 
-```sh
-git tag -a v0.1.0 -m "v0.1.0" && git push origin v0.1.0
-```
+The tag must match `server/package.json`. The workflow checks the full commit, all four artifacts from one successful run attempt, the OCI indexes, both platform manifests and their image metadata. It copies the verified indexes by digest to the version tags, then verifies those tags before creating the GitHub release. Missing evidence, a conflicting version or a failed check stops publication. A tag run never builds replacement images.
 
-[`release.yml`](.github/workflows/release.yml) creates a GitHub release with notes generated from the commits. The image workflow publishes the same version, for example `0.1.0`, for every image. To pin a server to it, set `GROCERY_IMAGE_TAG=0.1.0` in its `.env`.
+The release includes generated notes and [`release-manifest.json`](scripts/README.md#release-verification) with the exact source revisions and digests. Select a version with `GROCERY_IMAGE_TAG=0.1.0` or use an immutable image digest. Publication confirms the build. Verify the running version separately.
 
 CodeQL default setup scans the JavaScript, Python and workflow code on each push. Its results are under the repository's Security tab.
 
