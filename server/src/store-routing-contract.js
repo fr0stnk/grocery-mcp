@@ -29,6 +29,7 @@ export const routingErrors = {
   INVALID_ARGUMENT: [400, 'Invalid peer request.'],
   ACCOUNT_PROTOCOL_MISMATCH: [409, 'Sentinel and Pi must use the same store account routing protocol.'],
   ACCOUNT_BINDING_MISMATCH: [409, 'The account binding does not match the Pi registry.'],
+  CART_CHANGE_NOT_SENT: [409, 'The cart connection changed before dispatch. Prepare a new plan.'],
   ACCOUNT_ID_REQUIRED: [400, 'Provide the selected store_account_id for this write.'],
   ACCOUNT_NOT_SELECTED: [409, 'Select an account for this store before calling its tools.'],
   ACCOUNT_SELECTION_CHANGED: [409, 'The selected store account changed. Check the selection before retrying.'],
