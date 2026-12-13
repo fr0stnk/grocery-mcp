@@ -117,9 +117,10 @@ function rejectStores(params, scope) {
   if (wanted.some(id => !scope.some(a => a.store === id))) throw denied();
 }
 
-function catalogStores(scope, send, connected) {
+function catalogStores(scope, send, connected, verifySearch) {
   return scope.map(({ id, store, lookupScope }) => ({
     id: store, label: STORE_DEFS[store].label, cacheKey: peerCacheKey({ id, store, lookupScope }), client: connected, tools: [],
+    verifySearch,
     search: remoteSearch(query => send('lookup', { store, query, lookupVersion: LOOKUP_VERSION, lookupScope })),
     callTool: (name, args) => {
       const prefix = STORE_DEFS[store].toolPrefix;
@@ -152,6 +153,13 @@ export function createSentinelPeerDispatcher({ db, history, requestPi, accountRo
       }
     }
     const { tools, scope } = descriptor;
+    // A grant may have changed while a descriptor or a catalog result was in flight.
+    const verifyScope = () => {
+      actor(db, principal);
+      const grants = scopeFor(db, principal);
+      if (scope.some(entry => !grants.some(a => a.id === entry.id && a.store === entry.store && (!entry.write || a.write)))) throw denied();
+    };
+    verifyScope();
     const scopedSend = accountPort(requestPi, principal, scope);
 
     if (params && !here && !catalogNames.has(params.name)) {
@@ -188,7 +196,7 @@ export function createSentinelPeerDispatcher({ db, history, requestPi, accountRo
         return (await history.rows(query)).filter(row => allowedStores.has(row.store));
       },
     };
-    const server = createGroceryServer(catalogStores(scope, scopedSend, online), {
+    const server = createGroceryServer(catalogStores(scope, scopedSend, online, verifyScope), {
       readOnly: isReadOnly(principal),
       userId: principal.userId,
       preferences: new DbPreferenceStore(db, principal.userId),
@@ -198,8 +206,9 @@ export function createSentinelPeerDispatcher({ db, history, requestPi, accountRo
         ...entry, userId: principal.userId, storeAccountId: scope.find(a => a.store === store)?.id ?? null,
       }),
     });
-    if (params) return invoke(server, params);
-    const local = await invoke(server);
+    const local = await invoke(server, params);
+    verifyScope();
+    if (params) return local;
     return { tools: [...local.tools.filter(t => localNames.has(t.name) || (online && catalogNames.has(t.name))), ...tools] };
   };
 }

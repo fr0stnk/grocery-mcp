@@ -760,6 +760,13 @@ export async function compareBasket(stores, args = {}, { timeoutMs = 45_000, cac
     comparable.difference = round(ranked.at(-1)[1] - ranked[0][1]);
   }
 
+  // Name and singular retries can contribute older offers than the initial searches.
+  const status = {};
+  for (const { id } of selected) {
+    const outcomes = [...searches, ...retries].filter(([key]) => key.startsWith(id + '|')).map(([, result]) => result);
+    status[id] = basketStatus(outcomes);
+  }
+
   // overall answers "which store is cheaper" over every item that can be compared: like for like, or at an equal amount.
   const estimated = lines.filter((l) => l.unitPriceComparison);
   let overall = null;
@@ -821,12 +828,6 @@ export async function compareBasket(stores, args = {}, { timeoutMs = 45_000, cac
   if (lines.some((l) => l.constraints && Object.values(l.offers).some((o) => !o))) notes.push('A store with no product matching the size, count or grade in the query lists the item as missing rather than offering a different one.');
   const foreign = lines.filter((l) => untranslated(l)).map((l) => l.query);
   if (foreign.length) notes.push(`The store catalogs are in Hebrew and these items have no Hebrew letters: ${foreign.join(', ')}. Their offers are marked ${UNTRANSLATED} and left out of every total. Translate them to Hebrew (for example milk → חלב) and compare again.`);
-  // Name and singular retries can contribute older offers than the initial searches.
-  const status = {};
-  for (const { id } of selected) {
-    const outcomes = [...searches, ...retries].filter(([key]) => key.startsWith(id + '|')).map(([, result]) => result);
-    status[id] = basketStatus(outcomes);
-  }
   for (const [id, st] of Object.entries(status)) if (st.stale) notes.push(st.fetchedAt
     ? `${id} prices may be outdated. The oldest observation is from ${st.fetchedAt}.`
     : `${id} prices may be outdated. The observation time is unknown.`);

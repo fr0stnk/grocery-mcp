@@ -75,6 +75,13 @@ export function parseCartRequest(args) {
 
 const reject = (it, code, message) => ({ productId: it.productId, quantity: it.quantity, status: 'rejected', code, message });
 
+function usableObservation(hit, cache) {
+  const time = Date.parse(hit.fetchedAt);
+  if (hit.stale || !Number.isFinite(time) || new Date(time).toISOString() !== hit.fetchedAt) return false;
+  const age = cache.now() - time;
+  return age >= 0 && age < cache.ttlMs;
+}
+
 /** The product as the server last saw it: fresh search results first, then a live search by its code. */
 async function lookup(store, productId, cache) {
   const same = (x) => x.store === store.id && x.productId.toUpperCase() === productId.toUpperCase();
@@ -85,6 +92,7 @@ async function lookup(store, productId, cache) {
   // Searching Shufersal for a product's number returns that product.
   try {
     const hit = await searchStore(store, digits, { cache });
+    if (!usableObservation(hit, cache)) return undefined;
     return hit.value.find(same) ?? null;
   } catch {
     return undefined;
@@ -130,7 +138,7 @@ async function ramiProduct(store, it, cache, history) {
     try {
       const hit = await searchStore(store, q, { cache });
       const found = hit.value.find((x) => x.store === store.id && x.productId === it.productId);
-      if (hit.stale) stale = { stale: true, fetchedAt: hit.fetchedAt };
+      if (!usableObservation(hit, cache)) stale = { stale: true, fetchedAt: hit.fetchedAt };
       else if (found) return { product: found, fetchedAt: hit.fetchedAt };
     } catch {
       failed = true;
@@ -142,7 +150,7 @@ async function ramiProduct(store, it, cache, history) {
 async function checkRamiLevy(store, it, cache, history) {
   const found = await ramiProduct(store, it, cache, history);
   const product = found?.product;
-  const ageMs = found ? Math.max(0, cache.now() - Date.parse(found.fetchedAt)) : undefined;
+  const ageMs = found?.fetchedAt ? Math.max(0, cache.now() - Date.parse(found.fetchedAt)) : null;
   const catalog = found ? { catalogAgeMs: ageMs, catalogStock: found.stale ? 'stale' : product.inStock === true ? 'in_stock' :
     product.listedAtBranch === false ? 'not_listed' : product.inStock === false ? 'out_of_stock' : 'unknown',
   listedAtBranch: product?.listedAtBranch ?? null } : {};

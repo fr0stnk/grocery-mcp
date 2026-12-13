@@ -4,6 +4,7 @@ import test from 'node:test';
 import { compareBasket } from '../src/basket.js';
 import { SearchCache } from '../src/cache.js';
 import { LOOKUP_VERSION, lookupScope, peerCacheKey, remoteSearch } from '../src/catalog-lookup.js';
+import { createPiPeerDispatcher, createSentinelPeerDispatcher } from '../src/cutover.js';
 import { migrate } from '../src/db/database.js';
 import { ensureEnvironmentStoreAccount, ensureLocalOwner } from '../src/db/people.js';
 import { createStoreSelections } from '../src/db/store-access.js';
@@ -148,6 +149,38 @@ test('a stale source cannot be revived by a cache hit and authorization failure 
   await assert.rejects(read(), error => error.code === 'FORBIDDEN' && error.storeAccountId === 'current-account' && !error.message.includes('private'));
 });
 
+test('stale and undated catalog fallbacks never authorize an addition in either store', async () => {
+  for (const id of ['shufersal', 'rami-levy']) {
+    const productId = id === 'shufersal' ? 'P_101' : '101';
+    const value = [{ ...product(10), store: id, productId }];
+    let now = start;
+    const cache = new SearchCache({ now: () => now });
+    let writes = 0;
+    let fail = false;
+    const shop = { id, label: id, search: { maxLimit: 20, run: async () => {
+      if (fail) throw new Error('offline');
+      return value;
+    } }, callTool: async () => { writes++; throw new Error('unexpected write'); } };
+    const refused = async () => {
+      for (const dry_run of [true, false]) {
+        const result = await addBasketToCart([shop], { store: id, items: [{ productId, name: '101' }], dry_run }, { cache });
+        assert.equal(result.complete, false);
+        assert.equal(result.results[0].code, 'STORE_UNAVAILABLE');
+        assert.equal(writes, 0);
+      }
+    };
+    await searchStore(shop, '101', { cache });
+    now += 16 * 60_000;
+    fail = true;
+    await refused();
+    for (const reply of [value, observed(now, { value, fetchedAt: 'invalid' }), observed(now, { value, stale: true })]) {
+      cache.clear();
+      shop.search = remoteSearch(async () => reply);
+      await refused();
+    }
+  }
+});
+
 test('revoking a selection while a lookup is in flight prevents disclosure and history writes', async t => {
   const db = new DatabaseSync(':memory:');
   migrate(db);
@@ -177,6 +210,37 @@ test('revoking a selection while a lookup is in flight prevents disclosure and h
     throw routeError('ACCOUNT_UNAVAILABLE', account.id);
   } });
   const search = () => route(principal, { name: 'search_all_stores', arguments: { stores: [store], query } });
+  await assert.rejects(search(), { code: 'FORBIDDEN' });
+  await assert.rejects(search(), { code: 'FORBIDDEN' });
+  assert.equal(lookups, 1);
+  assert.deepEqual(writes, []);
+});
+
+test('legacy catalog routing checks a revoked grant before recording and returning a lookup', async t => {
+  const db = new DatabaseSync(':memory:');
+  migrate(db);
+  const principal = { userId: ensureLocalOwner(db, {}).id, role: 'owner' };
+  const account = ensureEnvironmentStoreAccount(db, store, principal.userId);
+  const history = new PriceHistory(undefined, { db });
+  const writes = [];
+  recordSearchesWith(items => writes.push(items));
+  t.after(() => {
+    recordSearchesWith(null);
+    searchCache.clear();
+    db.close();
+  });
+  const shop = { ...catalog({ maxLimit: 20, run: async () => [product(10)] }), tools: [], storeAccountId: account.id };
+  const pi = createPiPeerDispatcher({ db, stores: [shop] });
+  let lookups = 0;
+  const dispatch = createSentinelPeerDispatcher({ db, history, requestPi: async request => {
+    const response = await pi(request);
+    if (request.op === 'lookup') {
+      lookups++;
+      db.prepare('DELETE FROM store_access WHERE user_id=?').run(principal.userId);
+    }
+    return response;
+  } });
+  const search = () => dispatch({ op: 'call', principal, params: { name: 'search_all_stores', arguments: { stores: [store], query } } });
   await assert.rejects(search(), { code: 'FORBIDDEN' });
   await assert.rejects(search(), { code: 'FORBIDDEN' });
   assert.equal(lookups, 1);
