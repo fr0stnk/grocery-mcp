@@ -17,7 +17,7 @@ export const SEARCH_TOOL = {
     'into a Hebrew query first (молоко / milk → חלב). Retry with a simpler Hebrew term if nothing is found. Returns one list in each store\'s own ' +
     'relevance order, interleaved by rank (sortBy unitPrice or price for cheapest first), with per-store status. ' +
     'priceBasis says what price buys: unit, kg, or an estimated package; regularPrice, when present, is the price before a promotion already included in price. ' +
-    'For Rami Levy, listedAtBranch is catalog assortment. An inStock value of null means shelf stock is unknown. ' +
+    'For Rami Levy, listedAtBranch is catalog assortment. An inStock value of null means shelf stock is unknown. An inStock value of false excludes a product from sameProduct. ' +
     'Results sharing no word with the query are left out and counted in `stores.<id>.unrelatedHidden`; a store with nothing related returns none, and a Hebrew plural with no match is retried in the singular (`retriedAs`). A store that fails is reported in `stores` and the other store still answers. ' +
     'Items with the same barcode in different stores are the same product and are grouped in `sameProduct` with the cheapest store; ' +
     'compare other items by name, size and pricePerUnit and say which you treat as equivalent. ' +
@@ -136,14 +136,15 @@ export async function searchAllStores(stores, args = {}, { timeoutMs = 45_000, c
     const stated = wanted ? [...String(r.name ?? '').matchAll(new RegExp(PERCENT, 'gu'))].map((m) => m[1]) : [];
     return stated.length && !stated.some((v) => Number(v.replace(',', '.')) === Number(wanted.replace(',', '.'))) ? 1 : 0;
   };
+  const priceRank = (r) => (r.inStock === false ? 2 : offPercent(r));
   if (sortBy === 'unitPrice') {
     // Prices per kg, litre and piece are not comparable: each unit is sorted as its own group,
     // groups in the order they first appear by relevance, items without a unit price last.
     const groups = [...new Set(results.filter((r) => r.perUnit).sort((a, b) => a.rank - b.rank).map((r) => r.perUnit))];
     const group = (r) => (r.perUnit ? groups.indexOf(r.perUnit) : groups.length);
-    results.sort((a, b) => offPercent(a) - offPercent(b) || group(a) - group(b) || compareItems(a, b));
+    results.sort((a, b) => priceRank(a) - priceRank(b) || group(a) - group(b) || compareItems(a, b));
   }
-  else if (sortBy === 'price') results.sort((a, b) => offPercent(a) - offPercent(b) || (a.price ?? Infinity) - (b.price ?? Infinity));
+  else if (sortBy === 'price') results.sort((a, b) => priceRank(a) - priceRank(b) || (a.price ?? Infinity) - (b.price ?? Infinity));
   else results.sort((a, b) => a.rank - b.rank);
   // The catalogs are Hebrew; a Latin or Cyrillic query usually finds nothing useful.
   const hint = /[\u0590-\u05FF]/.test(query) || /^\d+$/.test(query)
@@ -229,7 +230,7 @@ export async function relevantSearch(store, query, opts = {}) {
 export function groupByBarcode(results) {
   const groups = new Map();
   for (const r of results) {
-    if (!r.barcode || r.price == null) continue;
+    if (!r.barcode || r.price == null || r.inStock === false) continue;
     if (!groups.has(r.barcode)) groups.set(r.barcode, []);
     groups.get(r.barcode).push(r);
   }

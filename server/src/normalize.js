@@ -180,6 +180,8 @@ export function normalizeShufersal(text) {
       sizeText: p.unit,
       price: p.price,
       inStock: typeof p.inStock === 'boolean' ? p.inStock : null,
+      // The adapter gives the quantity method even when the price basis is unconfirmed.
+      sellingMethod: typeof p.sellingMethod === 'string' ? p.sellingMethod : null,
       byWeight: typeof p.sellingMethod === 'string' && p.sellingMethod !== 'BY_UNIT',
     }),
   );

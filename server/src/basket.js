@@ -1,6 +1,10 @@
 import { bestCandidates, cleanQuery, matchedTerms, queryTerms, withoutPackaging } from './match.js';
+import { activeOn, agorot, findPlan, lineCost as priceLine, pricingOption, quote, shekels } from './basket-pricing.js';
+import { dayOf } from './history.js';
 import { parseCount, parseSize, shufersalBarcode, StoreError } from './normalize.js';
 import { relevantOnly, relevantSearch, searchCache, searchStore, selectStores, singularQueries, storeSearchError, storeStatus } from './search.js';
+
+export const lineCost = (product, quantity, today = dayOf(Date.now())) => priceLine(product, quantity, today);
 
 const MAX_ITEMS = 40;
 const MAX_SOURCE_LINES = 80;
@@ -19,16 +23,17 @@ export const BASKET_TOOL = {
     '(translate Russian or English) with a quantity; optionally pin an exact product with a barcode from earlier results. ' +
     'Sizes, counts, egg grades and percentages in the query (1 ליטר, 12, L, 3%) must hold; a store with no such product lists the item as missing. ' +
     'Of the products that name what was asked for, the tool picks one with the same barcode in every store when one exists (identical: true); otherwise each store\'s ' +
-    'closest eligible catalog match (identical: false, so say the products differ). Rami Levy listedAtBranch describes assortment, and inStock:null means stock is unknown. ' +
+    'closest eligible catalog match (identical: false, so say the products differ). Rami Levy listedAtBranch describes assortment, and inStock:null means stock is unknown. Offers with inStock:false are excluded from every total. ' +
     'Treat the resulting price as a catalog estimate for these offers. Variants the query does not mention (Diet, Zero, flavoured, frozen, wholegrain, a six-pack) ' +
-    'are avoided; when a store has only such a product it is marked unrequested, so ask the user before treating it as the item. Rami Levy multi-buy promotions are applied when the quantity qualifies; ' +
-    'club-only offers are listed but not applied. Returns per-store totals with missing items, a fair comparison over items both stores have like for like, ' +
+    'are avoided; when a store has only such a product it is marked unrequested, so ask the user before treating it as the item. Multi-buy promotions combine repeated lines of the same offer within each store order. ' +
+    'Club-only offers are listed but not applied. Returns per-store totals with missing items, a fair comparison over items both stores have like for like, ' +
     'and the total if each item is bought where it is cheaper. To answer "which store is cheaper", use overall: comparable (the strict like-for-like part) plus items ' +
     'that differ only in pack size, compared by unit price at an equal amount (items[].unitPriceComparison, estimated: true); say how many items it covers, and keep overall.likeForLike (certain) apart from overall.estimated (approximate); when overall.decidedByEstimates is set, the unit-price lines overturn comparable, so say so and name them ' +
     '(itemsCompared of itemsInBasket) and that unit-price lines are estimates. Items marked notEquivalent (different amounts, price bases or an unrequested variant) have no cheapestStore ' +
     'and are left out of both, so never claim savings on them. ' +
     'Each store total carries delivery (fee, minimumOrder, belowMinimum, source: live, configured, site or unknown) and totalWithDelivery; overall.withDelivery and ' +
     'split.withDelivery add one fee per store ordered from, so a split order pays two. A store with belowMinimum: true cannot take the basket as it is; say so. ' +
+    'For a complete basket with delivery use deliveryPlan when its status is available. It checks minimum orders and fees on each actual store allocation. If optimal is false, a cheaper plan may exist. ' +
     'For weighed items (soldByWeight) the quantity is in kilograms; Shufersal packaged produce is priced per kg but sold in whole packs: such offers carry packs ' +
     '(quantity ÷ packWeightKg, rounded, half up, at least 1), packWeightKg and packPrice, and add_basket_to_cart takes packs as their quantity. ' +
     'A store with nothing of the requested count or size has the item missing, and the closest product it has is in items[].nearest.<store> (productId, name, count or size, price, pricePerUnit): it is in no total, so ask the user before using it. ' +
@@ -82,9 +87,7 @@ export const CATALOG_BASKET_TOOL = {
 };
 
 function usable(list) {
-  const priced = list.filter((x) => x.price != null);
-  const inStock = priced.filter((x) => x.inStock !== false);
-  return inStock.length ? inStock : priced;
+  return list.filter((x) => x.price != null && x.inStock !== false);
 }
 
 const GRADE = /^(xs|s|m|l|xl|xxl)$/i;
@@ -199,6 +202,13 @@ function fitting(list, constraints) {
   return { list: [...ok, ...unknown], rejected: scored.length - ok.length - unknown.length };
 }
 
+/** Report a matching unavailable product only when no eligible offer was found. */
+function unavailableMatch(list, { barcode, query }, constraints) {
+  const unavailable = list.filter((x) => x.inStock === false);
+  if (!unavailable.length) return null;
+  if (barcode) return unavailable.find((x) => x.barcode === barcode);
+  return bestCandidates(fitting(unavailable, constraints).list, query)[0];
+}
 
 /**
  * For a store with nothing of the requested count or size: the product of
@@ -274,17 +284,6 @@ export function pickMatches(listsByStore, { barcode, constraints = {}, query = '
   return { matches: Object.fromEntries(ids.map((id) => [id, lists[id][0] ?? null])), identical: false };
 }
 
-/** Line total for a quantity, applying the cheapest qualifying non-club, non-personal multi-buy promotion. */
-export function lineCost(match, quantity) {
-  let best = { lineTotal: round(match.price * quantity) };
-  for (const p of match.promotions ?? []) {
-    if (p.clubOnly || p.personal || !p.quantity || !p.price || quantity < p.quantity) continue;
-    const cost = Math.floor(quantity / p.quantity) * p.price + (quantity % p.quantity) * match.price;
-    if (cost < best.lineTotal - 0.001) best = { lineTotal: round(cost), promotion: p.text };
-  }
-  return best;
-}
-
 const FRACTIONAL = 'INCOMPATIBLE_QUANTITY_BASIS';
 // The catalogs are Hebrew, so a Latin "milk" finds a ₪2,499 "MAGENTA MILK" rather than milk.
 const UNTRANSLATED = 'UNTRANSLATED_QUERY';
@@ -311,7 +310,7 @@ function withoutOutliers(list) {
  * the smaller pack × the quantity. Variants, price outliers and different
  * price bases do not qualify.
  */
-function unitPriceComparisonOf(selected, offers, quantity, reason) {
+function unitPriceComparisonOf(selected, offers, quantity, reason, units = quantity) {
   if (selected.length !== 2) return null;
   const priced = selected.map((st) => offers[st.id]);
   if (!priced.every(isPriced) || priced.some((o) => o.unrequested || o.lacks)) return null;
@@ -322,7 +321,7 @@ function unitPriceComparisonOf(selected, offers, quantity, reason) {
   // Weighed lines compare the kilograms each store sells; pack lines one pack of the smaller size, times the quantity.
   const amounts = basis === 'kg'
     ? priced.map((o) => boughtKg(o, quantity))
-    : priced.map((o) => (perUnit === 'pc' ? o.count : sizeOf(o)?.unit === perUnit ? sizeOf(o).amount * quantity : null));
+    : priced.map((o) => (perUnit === 'pc' ? o.count * units : sizeOf(o)?.unit === perUnit ? sizeOf(o).amount * units : null));
   if (amounts.some((x) => !(x > 0))) return null;
   const amount = round(Math.min(...amounts));
   const out = { perUnit, amount, amountLabel: perUnit === 'pc' ? `${amount} pcs` : `${amount} ${perUnit}`, estimated: true };
@@ -338,20 +337,22 @@ export function packsFor(quantity, packWeightKg) {
   return Math.max(1, Math.round(quantity / packWeightKg));
 }
 
-function offer(match, quantity) {
+function offer(match, quantity, today) {
   if (!match) return null;
+  const stock = { inStock: match.inStock ?? null, ...(match.store === 'rami-levy' ? { listedAtBranch: match.listedAtBranch ?? null } : {}) };
+  if (match.inStock === false) return { excluded: 'OUT_OF_STOCK', productId: match.productId, name: match.name, ...stock };
   // A pack priced per kg (Shufersal packaged produce) is bought in whole packs of about packWeightKg.
   const packs = match.packWeightKg ? packsFor(quantity, match.packWeightKg) : null;
   // A fractional quantity means kilograms; it cannot be multiplied by a unit or package price.
   if (!Number.isInteger(quantity) && (match.priceBasis ?? 'unit') !== 'kg') return { excluded: FRACTIONAL, productId: match.productId, name: match.name, priceBasis: match.priceBasis ?? 'unit' };
-  const clubOffer = match.promotions?.find((p) => p.clubOnly)?.text;
+  const clubOffer = match.promotions?.find((p) => p.clubOnly && activeOn(p, today))?.text;
   return {
     productId: match.productId,
     barcode: match.barcode,
     name: match.name,
     price: match.price,
     priceBasis: match.priceBasis ?? 'unit',
-    ...(match.store === 'rami-levy' ? { inStock: match.inStock ?? null, listedAtBranch: match.listedAtBranch ?? null } : {}),
+    ...stock,
     ...(match.priceEstimated ? { priceEstimated: true } : {}),
     ...(match.barcodeInferred ? { barcodeInferred: true } : {}),
     ...(match.size ? { size: match.size } : {}),
@@ -360,13 +361,14 @@ function offer(match, quantity) {
     ...(match.fit ? { fit: match.fit } : {}),
     ...(match.unrequested ? { unrequested: match.unrequested } : {}),
     ...(match.lacks ? { lacks: match.lacks } : {}),
-    ...(packs ? { packs, packWeightKg: match.packWeightKg, packPrice: match.packPrice, lineTotal: round(packs * match.packPrice) } : lineCost(match, quantity)),
+    // Check for price outliers before promotions. The basket quote supplies the final line total.
+    ...(packs ? { packs, packWeightKg: match.packWeightKg, packPrice: match.packPrice, lineTotal: round(packs * match.packPrice) } : { lineTotal: round(match.price * quantity) }),
     ...(clubOffer ? { clubOffer } : {}),
     ...(match.soldByWeight ? { soldByWeight: true } : {}),
   };
 }
 
-const isPriced = (o) => Boolean(o && !o.excluded);
+const isPriced = (o) => Boolean(o && !o.excluded && o.inStock !== false);
 const PRICE_RATIO = 3;
 // A price per unit may differ more between a premium brand and a house brand (Dubi softener at 16.9/L against 3.98/L) than a line total between two of a kind.
 const UNIT_PRICE_RATIO = 5;
@@ -414,20 +416,17 @@ function sizeDifference(offers, quantity = 1) {
   return 'match';
 }
 
-function cheapest(offers) {
-  const priced = Object.entries(offers).filter(([, o]) => isPriced(o));
-  if (priced.length < 2) return null;
-  priced.sort((a, b) => a[1].lineTotal - b[1].lineTotal);
-  return priced[0][1].lineTotal === priced[1][1].lineTotal ? null : priced[0][0];
-}
-
 /** Each selected store's delivery terms by id; a store whose terms cannot be read has none. */
 async function deliveryLookup(selected, delivery) {
   const found = await Promise.all(selected.map(async (s) => [s.id, await Promise.resolve().then(() => delivery(s.id)).catch(() => null)]));
   return Object.fromEntries(found);
 }
 
-const charge = (t) => (t?.fee == null ? null : round(t.fee + (t.serviceFee ?? 0)));
+function charge(t) {
+  const service = t?.serviceFee ?? 0;
+  if (!Number.isFinite(t?.fee) || t.fee < 0 || !Number.isFinite(service) || service < 0) return null;
+  return shekels(agorot(t.fee + service));
+}
 
 function ranking(selected, amounts) {
   const ranked = selected.map((s) => [s.id, amounts[s.id]]).sort((a, b) => a[1] - b[1]);
@@ -439,7 +438,7 @@ function ranking(selected, amounts) {
  * to the split, which orders from every store it buys in. Returns the split's
  * figures with delivery, or null when a store it uses has no known fee.
  */
-function addDelivery(terms, { selected, totals, overall, splitLines, split, allComparable, notes }) {
+function addDelivery(terms, { selected, totals, overall, splitPlan, allComparable, notes }) {
   const label = (id) => selected.find((s) => s.id === id)?.label ?? id;
   for (const s of selected) {
     const t = terms[s.id];
@@ -464,26 +463,65 @@ function addDelivery(terms, { selected, totals, overall, splitLines, split, allC
   }
 
   // What the split buys at each store; each part is its own order.
-  const part = {};
-  for (const l of splitLines) {
-    const [id, o] = Object.entries(l.offers).filter(([, x]) => isPriced(x)).sort((a, b) => a[1].lineTotal - b[1].lineTotal)[0] ?? [];
-    if (id) part[id] = (part[id] ?? 0) + o.lineTotal;
-  }
-  const used = new Set(Object.keys(part));
-  if (!used.size || [...used].some((id) => charge(terms[id]) == null)) return null;
-  const fees = round([...used].reduce((sum, id) => sum + charge(terms[id]), 0));
-  const result = { total: round(split + fees), deliveryFees: fees, stores: [...used] };
-  const short = [...used].filter((id) => terms[id].minimumOrder != null && part[id] < terms[id].minimumOrder);
+  if (!splitPlan || splitPlan.stores.some((id) => charge(terms[id]) == null)) return null;
+  const { stores, parts } = splitPlan;
+  const fees = stores.reduce((sum, id) => sum + agorot(charge(terms[id])), 0);
+  const result = { total: shekels(splitPlan.total + fees), deliveryFees: shekels(fees), stores };
+  const short = stores.filter((id) => terms[id].minimumOrder != null && parts[id] < agorot(terms[id].minimumOrder));
   if (short.length) {
     result.belowMinimum = short;
-    notes.push(`The split cannot be ordered as it is: its ${short.map((id) => `${label(id)} part (₪${round(part[id])}) is below the ₪${terms[id].minimumOrder} minimum`).join(' and ')}.`);
+    notes.push(`The split cannot be ordered as it is: its ${short.map((id) => `${label(id)} part (₪${shekels(parts[id])}) is below the ₪${terms[id].minimumOrder} minimum`).join(' and ')}.`);
   }
   // Store totals and the split cover the same items only when every item is like for like everywhere.
-  if (used.size > 1 && allComparable && !unknown.length && orderable.length) {
+  if (stores.length > 1 && allComparable && !unknown.length && orderable.length) {
     const best = Math.min(...orderable.map((s) => totals[s.id].totalWithDelivery));
     if (best <= result.total) notes.push(`Splitting the order costs a second delivery fee: ₪${result.total} in all against ₪${best} from one store.`);
   }
   return result;
+}
+
+/** A full catalog plan is separate from both unit-price estimates and the possibly partial split. */
+function deliveryPlan(lines, rows, storeIds, status, terms) {
+  const rates = Object.fromEntries(storeIds.map((id) => {
+    const fee = charge(terms[id]);
+    return [id, { fee: fee == null ? null : agorot(fee), minimum: agorot(terms[id]?.minimumOrder ?? 0) }];
+  }));
+  const unknownFees = storeIds.filter((id) => rates[id].fee == null);
+  const blockedItems = [];
+  const eligible = rows.map((row, index) => {
+    const line = lines[index];
+    const choices = row.filter(({ store }) => {
+      const offer = line.offers[store];
+      return status[store].ok && !status[store].stale && !line.notEquivalent &&
+        !offer.unrequested && !offer.lacks && offer.fit !== 'unverified' && offer.matchedBy !== 'name';
+    });
+    if (!choices.length) blockedItems.push({ index, reason: !row.length ? 'no_offer' :
+      row.every(({ store }) => !status[store].ok || status[store].stale) ? 'store_unavailable' : 'confirmation_required' });
+    return choices.filter(({ store }) => rates[store].fee != null);
+  });
+  if (blockedItems.length) return { status: 'incomplete', optimal: false, blockedItems };
+  const { best, single, exhaustive, cartLimits } = findPlan(eligible, storeIds, rates);
+  const limits = {
+    ...(unknownFees.length && { unknownFees }),
+    ...(!exhaustive && { limited: true }),
+  };
+  if (!best) return {
+    status: !exhaustive ? 'search_limited' : unknownFees.length ? 'unknown_fees' : cartLimits ? 'cart_limits' : 'below_minimum',
+    optimal: false, ...limits, ...(cartLimits && { cartLimits }),
+  };
+  const { shares } = quote(best.options, { allocateLines: true });
+  const stores = storeIds.filter((id) => best.stores.includes(id));
+  const parts = Object.fromEntries(stores.map((id) => [id, {
+    subtotal: shekels(best.parts[id]), deliveryFee: shekels(rates[id].fee),
+    total: shekels(best.parts[id] + rates[id].fee),
+  }]));
+  return {
+    status: 'available', estimated: true,
+    optimal: exhaustive && !unknownFees.length && storeIds.every((id) => status[id].ok && !status[id].stale && !status[id].failedSearches),
+    ...limits, total: shekels(best.total), deliveryFees: shekels(best.fees), stores, parts,
+    items: best.options.map((o) => ({ index: o.index, store: o.store, productId: o.productId, quantity: o.quantity, ...shares.get(o) })),
+    bestSingle: single ? { store: single.stores[0], total: shekels(single.total) } : null,
+  };
 }
 
 /**
@@ -668,32 +706,43 @@ export async function compareBasket(stores, args = {}, { timeoutMs = 45_000, cac
       for (const q of forms) {
         const hit = await relevantSearch(s, q, { timeoutMs, cache }).catch(() => null);
         const plain = hit ? relevantOnly(hit.items, it.query).kept : [];
-        if (plain.length) return singular.set(`${s.id}|${it.query}`, plain);
+        if (plain.length) singular.set(`${s.id}|${it.query}`, plain);
+        if (usable(plain).length) return;
       }
     })),
   );
 
-  const lines = items.map((it) => {
+  const today = dayOf(cache.now?.() ?? Date.now());
+  const rows = items.map(() => []);
+  const lines = items.map((it, index) => {
     const lists = Object.fromEntries(selected.map((s) => [s.id, [...(searches.get(`${s.id}|${it.query}`)?.hit?.value ?? []), ...(singular.get(`${s.id}|${it.query}`) ?? [])]]));
     const constraints = it.barcode ? {} : constraintsOf(it.query);
     // A fractional quantity is kilograms: among the right products, prefer those sold per kg.
     const preferKg = !Number.isInteger(it.quantity);
     let { matches, identical } = pickMatches(lists, { barcode: it.barcode, constraints, query: it.query, preferKg });
     const byName = new Set();
+    const unavailable = {};
     for (const s of selected) {
       const pinned = it.pin?.[s.id];
       const named = it.fallbackQuery ? searches.get(`${s.id}|${it.fallbackQuery}`)?.hit?.value ?? [] : [];
-      const own = pinned ? [...lists[s.id], ...named].find((x) => x.productId === pinned && x.price != null) : null;
-      if (own && matches[s.id]?.productId !== pinned) {
-        matches = { ...matches, [s.id]: own };
+      const own = pinned ? [...lists[s.id], ...named].filter((x) => x.productId === pinned) : [];
+      const original = usable(own)[0];
+      if (original && matches[s.id]?.productId !== pinned) {
+        matches = { ...matches, [s.id]: original };
+        identical = false;
+      } else if (!original && own.some((x) => x.inStock === false)) {
+        // A past order pins its own store's product. A similar name is not a replacement.
+        unavailable[s.id] = own.find((x) => x.inStock === false);
+        matches[s.id] = null;
         identical = false;
       } else if (!matches[s.id] && named.length) {
-        const pick = pickMatches({ [s.id]: named }, { query: it.fallbackQuery, preferKg }).matches[s.id];
+        const options = { query: it.fallbackQuery, preferKg };
+        const pick = pickMatches({ [s.id]: named }, options).matches[s.id];
         if (pick) {
           matches = { ...matches, [s.id]: pick };
           byName.add(s.id);
           identical = false;
-        }
+        } else unavailable[s.id] = unavailableMatch(named, options, {});
       }
     }
     const nearest = {};
@@ -703,17 +752,20 @@ export async function compareBasket(stores, args = {}, { timeoutMs = 45_000, cac
       if (near) nearest[s.id] = near;
     }
     const offers = Object.fromEntries(selected.map((s) => {
-      const m = matches[s.id];
-      let o = offer(m, it.packs && m && (m.priceBasis ?? 'unit') !== 'kg' ? it.packs : it.quantity);
+      // Keep evidence of an unavailable match for the user, outside candidate selection.
+      const m = matches[s.id] ?? unavailable[s.id] ?? unavailableMatch(lists[s.id], it, constraints);
+      const quantity = it.packs && m?.priceBasis !== 'kg' ? it.packs : it.quantity;
+      let o = offer(m, quantity, today);
       if (o && byName.has(s.id)) o = { ...o, matchedBy: 'name' };
       if (isPriced(o) && untranslated(it) && !it.pin?.[s.id]) o = { excluded: UNTRANSLATED, productId: o.productId, name: o.name, price: o.price, priceBasis: o.priceBasis };
+      if (isPriced(o)) rows[index].push(pricingOption(s.id, index, it.label ?? it.query, m, quantity, o.packs, today));
       return [s.id, o];
     }));
     // Identity is claimed only for offers that can actually be priced.
     if (identical && !Object.values(offers).every(isPriced)) identical = false;
     const unrequested = [...new Set(Object.values(offers).flatMap((o) => o?.unrequested ?? []))];
     const equivalence = identical ? null : equivalenceOf(Object.values(offers).filter(isPriced), it.quantity);
-    const unitPriceComparison = equivalence && equivalence !== 'match' ? unitPriceComparisonOf(selected, offers, it.quantity, equivalence) : null;
+    const unitPriceComparison = equivalence && equivalence !== 'match' ? unitPriceComparisonOf(selected, offers, it.quantity, equivalence, it.packs) : null;
     return {
       query: it.label ?? it.query,
       ...(it.barcode ? { searchedBy: 'barcode' } : {}),
@@ -727,38 +779,45 @@ export async function compareBasket(stores, args = {}, { timeoutMs = 45_000, cac
       identical,
       ...(unrequested.length ? { unrequested } : {}),
       ...(identical ? { confidence: Object.values(offers).some((o) => o?.barcodeInferred) ? 'inferred' : 'exact' } : {}),
-      // Different amounts of different products have no cheaper store.
-      cheapestStore: equivalence && equivalence !== 'match' ? null : cheapest(offers),
+      cheapestStore: null,
       ...(unitPriceComparison ? { unitPriceComparison } : {}),
       offers,
       ...(Object.keys(nearest).length ? { nearest } : {}),
     };
   });
 
+  const storeIds = selected.map((s) => s.id);
+  const full = quote(rows.flat(), { allocateLines: true });
+  for (const [option, share] of full.shares) Object.assign(lines[option.index].offers[option.store], share);
   const totals = {};
   for (const s of selected) {
     const found = lines.filter((l) => isPriced(l.offers[s.id]));
     const excluded = lines.filter((l) => l.offers[s.id]?.excluded).map((l) => l.query);
     totals[s.id] = {
-      total: round(found.reduce((sum, l) => sum + l.offers[s.id].lineTotal, 0)),
+      total: shekels(full.parts[s.id] ?? 0),
       itemsFound: found.length,
       missing: lines.filter((l) => !l.offers[s.id]).map((l) => l.query),
       ...(excluded.length ? { notComparable: excluded } : {}),
     };
   }
 
-  const priceable = lines.filter((l) => selected.every((s) => isPriced(l.offers[s.id])));
+  const priceable = lines.filter((_, i) => rows[i].length === selected.length);
   const common = priceable.filter((l) => !l.notEquivalent);
+  const splitRows = rows.filter((row, i) => row.length && !lines[i].notEquivalent);
+  const commonRows = splitRows.filter((row) => row.length === selected.length);
+  const commonQuote = common.length === lines.length ? full : quote(commonRows.flat(), { allocateLines: true });
   const comparable = {
     items: common.length,
     identicalItems: common.filter((l) => l.identical).length,
     ...(priceable.length > common.length ? { leftOut: priceable.filter((l) => l.notEquivalent).map((l) => ({ query: l.query, reason: l.notEquivalent })) } : {}),
   };
-  for (const s of selected) comparable[s.id] = round(common.reduce((sum, l) => sum + l.offers[s.id].lineTotal, 0));
+  for (const s of selected) comparable[s.id] = shekels(commonQuote.parts[s.id] ?? 0);
   if (selected.length > 1 && common.length) {
-    const ranked = selected.map((s) => [s.id, comparable[s.id]]).sort((a, b) => a[1] - b[1]);
-    comparable.cheaperStore = ranked[0][1] === ranked[1][1] ? null : ranked[0][0];
-    comparable.difference = round(ranked.at(-1)[1] - ranked[0][1]);
+    Object.assign(comparable, ranking(selected, comparable));
+    for (const row of commonRows) {
+      const amounts = Object.fromEntries(row.map((o) => [o.store, commonQuote.shares.get(o).lineTotal]));
+      lines[row[0].index].cheapestStore = ranking(selected, amounts).cheaperStore;
+    }
   }
 
   // overall answers "which store is cheaper" over every item that can be compared: like for like, or at an equal amount.
@@ -792,16 +851,21 @@ export async function compareBasket(stores, args = {}, { timeoutMs = 45_000, cac
     overall.note = parts.length ? `${parts.join('; ')}.` : 'Every compared item is the same product or like for like.';
   }
 
-  // The split buys each item where it is cheaper, which means nothing for items that are not like for like.
-  const splitLines = lines.filter((l) => Object.values(l.offers).some(isPriced) && !l.notEquivalent);
+  // Split discounts must be earned by the quantities actually assigned to each store.
   const splitLeftOut = lines.filter((l) => l.notEquivalent).map((l) => l.query);
-  const split = round(splitLines.reduce((sum, l) => sum + Math.min(...Object.values(l.offers).filter(isPriced).map((o) => o.lineTotal)), 0));
-  const commonSplit = round(common.reduce((sum, l) => sum + Math.min(...selected.map((s) => l.offers[s.id].lineTotal)), 0));
-  const bestSingle = common.length ? Math.min(...selected.map((s) => comparable[s.id])) : null;
+  const split = findPlan(splitRows, storeIds);
+  const commonSplit = commonRows.length === splitRows.length ? split : findPlan(commonRows, storeIds);
 
   const notes = [terms ? 'Club prices are not included.' : 'Delivery fees, minimum order amounts and club prices are not included.'];
-  const splitWithDelivery = terms ? addDelivery(await terms, { selected, totals, overall, splitLines, split, allComparable: common.length === lines.length, notes }) : null;
+  const rates = await terms;
+  const splitWithDelivery = rates ? addDelivery(rates, { selected, totals, overall, splitPlan: split.best, allComparable: common.length === lines.length, notes }) : null;
+  const plan = rates ? deliveryPlan(lines, rows, storeIds, status, rates) : null;
+  if (plan?.limited) notes.push('The delivery plan search was limited. It may miss a cheaper or feasible allocation.');
+  if (!split.exhaustive || !commonSplit.exhaustive) notes.push('The split search was limited. A cheaper allocation may exist.');
+  if (full.shares.size && [...full.shares.values()].some((o) => o.promotion)) notes.push('Promotions apply to the combined quantity of each offer per store. Line totals share the full store cost. Comparable items and splits are priced separately.');
   if (lines.some((l) => Object.values(l.offers).some((o) => o?.soldByWeight))) notes.push('For weighed items the quantity is kilograms and the price is per kilogram where the store says so.');
+  if (lines.some((l) => Object.values(l.offers).some((o) => o?.inStock === false))) notes.push('OUT_OF_STOCK offers are unavailable and excluded from all totals and comparisons.');
+  if (lines.some((l) => Object.values(l.offers).some((o) => isPriced(o) && o.inStock == null))) notes.push('Offers with inStock: null are catalog estimates. Shelf stock is unknown.');
   if (lines.some((l) => !l.identical && Object.values(l.offers).filter(isPriced).length > 1)) notes.push('Items with identical: false compare different products; check that they are acceptable substitutes.');
   if (lines.some((l) => l.notEquivalent)) notes.push('Items whose products differ in size, count or how they are sold (notEquivalent) are in each store\'s total but have no cheapestStore and are left out of comparable and of the split total (split.leftOut); ask which product the user wants.');
   if (lines.some((l) => Object.values(l.offers).some((o) => o?.excluded === FRACTIONAL))) notes.push('A fractional quantity is kilograms; products sold by unit or package cannot be priced for it and are listed in notComparable. Ask for whole units, or choose a product sold by weight.');
@@ -834,10 +898,11 @@ export async function compareBasket(stores, args = {}, { timeoutMs = 45_000, cac
     totals,
     comparable,
     ...(overall ? { overall } : {}),
+    ...(plan ? { deliveryPlan: plan } : {}),
     split: {
-      total: split,
+      total: shekels(split.best?.total ?? 0),
       ...(splitLeftOut.length ? { leftOut: splitLeftOut } : {}),
-      ...(bestSingle != null && selected.length > 1 ? { savingsOnCommonItems: round(bestSingle - commonSplit) } : {}),
+      ...(commonSplit.single && selected.length > 1 ? { savingsOnCommonItems: shekels(commonSplit.single.total - commonSplit.best.total) } : {}),
       ...(splitWithDelivery ? { withDelivery: splitWithDelivery } : {}),
     },
     notes,
