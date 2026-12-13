@@ -1,9 +1,9 @@
 import { ACCOUNT_TOOL } from './accounts.js';
 import { createGroceryToolHandlers, forwardedTools } from './app.js';
+import { catalogLookup, lookupScope } from './catalog-lookup.js';
 import { MAX_QUERY } from './catalog-rpc.js';
 import { REGISTERED_ROLE, ROLES } from './db/identities.js';
 import { ADD_BASKET_TOOL } from './order.js';
-import { searchStore } from './search.js';
 import { ACCOUNT_STATUS_OPERATION } from './store-account-status.js';
 import { checkBinding, checkExpectedAccount, isRecord, requireRoutingVersion, routeError, routedOwnerOnly, routedRead, routingErrors,
   STORE_ROUTING_VERSION, validAccountId } from './store-routing-contract.js';
@@ -45,10 +45,10 @@ export function createPiStoreRouter({ bindings, readOnly = false, cartExecutor, 
     try {
       return await bindings.use(binding, async ({ store, legacy }) => {
         try { await ready(store, binding.id); } catch (error) {
-          if (legacy) return { binding, error: error.code, catalog: true };
+          if (legacy) return { binding, error: error.code, catalog: true, lookupScope: lookupScope(store) };
           throw error;
         }
-        return { binding, tools: exposed(store, binding, userId) };
+        return { binding, tools: exposed(store, binding, userId), lookupScope: lookupScope(store) };
       });
     } catch (error) {
       return { binding, error: Object.hasOwn(routingErrors, error.code) ? error.code : 'ACCOUNT_UNAVAILABLE' };
@@ -75,7 +75,7 @@ export function createPiStoreRouter({ bindings, readOnly = false, cartExecutor, 
       if (request.op === 'lookup' && (typeof request.query !== 'string' || !request.query.trim() || request.query.length > MAX_QUERY)) throw invalid();
       return bindings.use(binding, async ({ store, delivery, legacy }) => {
         if (!legacy) await ready(store, binding.id);
-        return request.op === 'delivery' ? delivery(store.id) : (await searchStore(store, request.query)).value;
+        return request.op === 'delivery' ? delivery(store.id) : catalogLookup(store, request);
       });
     }
     const { params } = request;
@@ -93,7 +93,10 @@ export function createPiStoreRouter({ bindings, readOnly = false, cartExecutor, 
       if (!status && (!tool || (tool.annotations?.readOnlyHint !== true && !binding.write))) throw routeError('FORBIDDEN', binding.id);
       if (tool && tool.annotations?.readOnlyHint !== true) checkExpectedAccount(binding, request.expectedAccountId, binding.explicit);
       const handlers = createGroceryToolHandlers([store], {
-        readOnly: !binding.write, userId, cartJournal, cartExecutor, delivery, monitor, history,
+        readOnly: !binding.write, userId, cartJournal, cartExecutor, delivery, monitor,
+        history: history && binding.explicit ? {
+          lastSeen: (id, productId, days) => history.lastSeen(id, productId, days, binding.revision),
+        } : history,
       });
       return handlers.call({ ...params, arguments: args });
     });

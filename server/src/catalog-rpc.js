@@ -1,4 +1,5 @@
 import { isIPv4 } from 'node:net';
+import { LOOKUP_HEADER, LOOKUP_VERSION } from './catalog-lookup.js';
 import { STORE_DEFS } from './config.js';
 
 export const CATALOG_STORES = Object.keys(STORE_DEFS);
@@ -42,7 +43,7 @@ export function createCatalogClient(url, { fetcher = fetch } = {}) {
   async function exchange(ops, timeout) {
     const res = await fetcher(url, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', [LOOKUP_HEADER]: String(LOOKUP_VERSION) },
       body: JSON.stringify(ops),
       redirect: 'error',
       signal: AbortSignal.timeout(timeout),
