@@ -96,7 +96,7 @@ The optional personal Shufersal pilot adds connect, sign-in again and disconnect
 
 With store account routing enabled, a store account owner can grant `shopper` or `viewer` access to another active Grocery profile from the personal account page. Both roles see the same cart after choosing the shared account. Shopper can change it. Revocation applies on the next MCP request, including requests in open sessions. [Shared accounts and testing](server/README.md#sharing-store-accounts)
 
-In routing mode, `account_status` and catalog warnings refer to the selected account and use the latest expiry from Pi. They distinguish a blocked or unreachable check from a session that needs a new sign-in. When the personal HTTPS account origin is configured, the link opens that exact account after Grocery sign-in. The owner of a personal Shufersal account can reconnect it there. Shoppers and viewers see the status and can ask its owner to reconnect. [Status codes and verification](server/README.md#selected-account-status)
+In routing mode, `account_status` distinguishes the selected account, a saved login and a successful live check. Read `access` and `nextAction` before using a cart. After changing accounts or permissions, refresh `tools/list`. If access ends, Grocery keeps the saved choice until the user selects another account. When the personal HTTPS account origin is configured, the link opens that exact account after Grocery sign-in. The owner of a personal Shufersal account can reconnect it there. Shoppers and viewers see the status and can ask its owner to reconnect. [Status codes and verification](server/README.md#selected-account-status)
 
 ## Credentials
 

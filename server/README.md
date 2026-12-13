@@ -263,7 +263,9 @@ Each adapter's tools are listed with their input schemas unchanged. Each name ca
 - Shufersal's 19 tools appear as `shufersal_<name>`, for example `shufersal_view_cart` and `shufersal_add_to_cart`.
 - Rami Levy's 10 tools already start with `rami_levy_` and keep their names.
 
-Calls are passed through as they are, with a 110-second timeout, which fits within the OpenAI tunnel's 120-second limit. Tool annotations are kept. Rami Levy's adapter declares none, so `src/config.js` marks its read tools `readOnlyHint` and its removal tools `destructiveHint`. Without that, ChatGPT would ask for confirmation even before a search. `search_all_stores` is marked read-only. The adapters' own server instructions are appended to this server's instructions. Those include Shufersal's rule that tools never check out or pay.
+Forwarded calls have a 110-second timeout. Tool annotations are kept. Rami Levy's adapter declares none, so `src/config.js` marks its read tools `readOnlyHint` and its removal tools `destructiveHint`. Without that, ChatGPT would ask for confirmation even before a search. `search_all_stores` is marked read-only. Grocery builds instructions from the same capabilities that determine the tool list. It omits adapter instructions. Read-only sessions offer no changes. A catalog with keyed Rami Levy additions enabled offers that single change and keeps preference writes disabled. In account routing mode refresh `tools/list` after a selection or grant change. Each call checks access again. Grocery cannot place orders or take payment.
+
+For basket delivery costs, use `deliveryPlan` only when its status is `available`. If `optimal` is false, a cheaper plan may exist. When the field is absent, check each store's minimum and fees before quoting `totalWithDelivery` or `overall.withDelivery`.
 
 ## Bridge for stdio clients
 
@@ -284,13 +286,17 @@ The server keeps its state in SQLite, `grocery.db` under `GROCERY_DATA_DIR` (the
 - `vault.js`: envelope encryption for secrets and personal data. Each value gets its own random AES-256-GCM key, wrapped by the master key `GROCERY_MASTER_KEY`, which lives only in the server's environment. The row and field are bound as associated data, so a value copied elsewhere does not open. Retired keys in `GROCERY_MASTER_KEYS_OLD` keep old values readable after a rotation.
 - `bootstrap.js`: run at every start, it adds what is missing. Until sign-in arrives there is one person, the owner, with a store account for each configured store whose login still comes from the environment (`status: environment`). Older `preferences.json` and `price-history.db` files are imported once and renamed with `.imported`.
 
-Tool auditing uses `audit_log` for the tool, the store account, the outcome code, the duration and an optional summary. New search summaries contain store outcomes only. Entries are kept for 400 days. If the database cannot be opened, the server logs why and keeps working from the older preference and price files.
+Tool auditing uses `audit_log` for the tool, the store account, the outcome code, the duration and an optional summary. Search summaries contain store outcomes only. Cart audit rows use `outcome` for the result and `details.delivery` for `ok`, `tool_error` or `rpc_error`. A failed audit write leaves the client response unchanged. Entries are kept for 400 days. If the database cannot be opened, the server logs why and keeps working from the older preference and price files.
 
 ### MCP request diagnostics
 
 The combined server and its stdio bridge enable JSON diagnostics on stderr by default. Set `GROCERY_MCP_REQUEST_LOG=0` in the service or bridge environment to disable them. Each HTTP request to `/mcp` gets one `mcp_request` entry, including requests denied before the body is read. A batch gets one entry with `rpc: "batch"`. The two GET protected-resource metadata routes use `rpc: "oauth_metadata"`. Health checks and unrelated routes stay outside these diagnostics. The MCP method `server/discover` has its own category even if the SDK rejects the request. Logged HTTP responses carry a server-generated `x-grocery-request-id` when enabled.
 
 Each entry has UTC time (`at`), the request ID, version, commit, ingress, transport, RPC category, optional tool name from the shipped catalog, HTTP status, and outcome. Unknown methods and tool names use fixed values. A JSON-RPC error or tool result with `isError: true` can appear in an HTTP 200. A disconnect before completion is recorded as `aborted`. The diagnostics omit client-supplied IDs, arguments, response content, URLs, IP addresses and identity or credential data. SQLite audit keeps its own schema and retention policy.
+
+For a cart change, `mcp_request.outcome` describes technical delivery. The separate `cart_outcome` reports `preview`, `rejected`, `unknown`, `unverified`, `partial` or `verified` when a reply is observed. A delivered reply can describe an incomplete change. A missing confirmation must never trigger an automatic repeat.
+
+The `rami_cart_sync` event keeps the request and operation IDs, timing, replay flag, adapter revision and allowlisted write outcomes. The former `lines` and `totals` are replaced by `counts` (added, removed, rejected, unverified and preview rows, up to 100 in total) and `totals_mismatch`. Product IDs, quantities and amounts stay out of diagnostics. Replay still uses the private cart journal.
 
 The process measures `elapsed_ms`, `auth_ms`, `read_parse_ms` and `sdk_ms` with a monotonic clock. Phases that never start are `null`. Stdio read and parse timing starts at the input chunk containing the end of the frame. For stdio responses the SDK interval runs to the stdout transport write. For notifications it runs to handoff. The bridge and the HTTP listener it calls each generate their own ID. On an authenticated Pi-to-Sentinel relay, `tools/list` and `tools/call` share the Pi ID with a `sentinel-peer` entry whose `dispatch_ms` measures backend processing. These intervals describe work within the server processes. Client, proxy and network delays outside those intervals require measurements at their respective endpoints.
 
@@ -389,7 +395,7 @@ Tools forwarded from the store adapters keep the adapters' own messages.
 
 ## Startup and failures
 
-- Before answering the client's `initialize`, the server starts all stores, with a limit of 40 seconds, so their tools and instructions can be included.
+- Before answering the client's `initialize`, the server starts all stores, with a limit of 40 seconds, so it can list the available tools.
 - A store that fails to start does not stop the server. Its error is the last line the adapter wrote to stderr, for example a missing variable. That error appears in search results, and the store is tried again on its next use. When it comes up later, its tools are added and the client is notified that the tool list changed.
 - If an adapter process exits, it is restarted on the next call.
 - The server exits when the client closes stdin, and stops its adapters. The SDK's stdio transport does not do this by itself, and the open adapter pipes would otherwise keep the process running.
@@ -518,13 +524,18 @@ It connects three Shufersal accounts through test HTTPS OIDC and local mTLS. The
 
 With store account routing enabled, `account_status` checks both stores by default. Pass `store` to check only `shufersal` or `rami-levy`, or `store_account_id` to check a selected account. The response retains `stores`, `warnings` and `checkedAt`. Each entry reports `code`, `state`, `loggedIn`, `expiresAt`, `message`, the account ID when known, and an `action` when available.
 
+`selection` distinguishes `explicit`, `default`, `none` and `unknown`. `loginSaved` can be true, false or null when unknown. `liveCheck` reports `verified`, `unchecked`, `missing`, `expired`, `rejected` or `unavailable`. Only verified access can yield `access: "read"` or `access: "write"`. Other states return `none` or `unknown`. `nextAction` suggests one step, such as checking the login, viewing the cart, previewing changes or contacting the owner. Use only actions in the current tool list.
+
+`select_store_account` saves a choice before checking readiness. Its `state: "ready"` confirms the binding and leaves the login unchecked. Call `account_status` even if the readiness check failed. A revoked account stays selected until the user explicitly changes it.
+
 | Code | Meaning |
 | --- | --- |
-| `ACCOUNT_CONNECTED` | The session is available. `loggedIn: true` records a successful live check. |
+| `ACCOUNT_CONNECTED` | A connection is saved. Only `loggedIn: true` records a successful live check. |
 | `ACCOUNT_EXPIRING` | The saved session expires in at most seven days. The threshold includes exactly seven days before expiry. |
 | `ACCOUNT_RECONNECT_REQUIRED` | The session is missing, expired, or the store explicitly refused it. `reason` identifies the case. The expiry instant counts as expired. |
 | `ACCOUNT_STATUS_UNAVAILABLE` | The check could not establish session health. Retry after the store or private link recovers. If Pi could not confirm a legacy binding, its ID is omitted. |
-| `ACCOUNT_ACCESS_REVOKED` | Access to the saved selection ended. Select an available account. |
+| `ACCOUNT_ACCESS_REVOKED` | Access to the saved selection ended. Select an available account if allowed, or contact the owner. |
+| `ACCOUNT_NOT_SELECTED` | At least one account is granted but none is selected. Follow `nextAction`. |
 | `ACCOUNT_CONNECTION_REQUIRED` | The personal Shufersal pilot can open a first connection for a user without a Shufersal grant or selection. Use `action.type: connect` and its HTTPS URL. |
 | `ACCOUNT_SELF_SERVICE_UNAVAILABLE` | A store has no connection for this user and self-service sign-in is unavailable. Ask the Grocery administrator about access. |
 
@@ -612,13 +623,15 @@ The tests use stand-in adapters from `test/fixtures/`, so they need no credentia
 - `basket.test.js` covers the cache (TTL, stale fallback, merged loads), the concurrency limiter, match selection, promotion pricing, basket totals and a failing store.
 - `matching.test.js` replays live search results from both stores, saved on 2026-11-25 in `fixtures/catalog-2026-11-25.json`, through `compare_basket`. It checks the product-matching cases from the 0.6.1 QA review (GROC-001 to GROC-006): no veal for bananas or glassware for water, strict percentages, no unrequested variants, and no cheapest store or split total for items that are not like for like.
 - `http-server.test.js` and `rami-catalog.test.js` test the HTTP listener and the catalog client in process, including error paths such as challenge pages, HTTP errors, refused connections and timeouts.
-- `server.test.js` starts real child processes. It covers startup failure messages, restart after an adapter exits, partial results when one store fails or hangs, tool forwarding and prefixes, instruction pass-through, and exit when stdin closes.
+- `server.test.js` starts real child processes. It covers startup failure messages, restart after an adapter exits, partial results when one store fails or hangs, tool forwarding and prefixes, exclusion of adapter instructions, and exit when stdin closes.
+- `capabilities.test.js` checks tool visibility and refusals, account status, revocation during a check, evidence for cart outcomes and diagnostic privacy.
 
 ## Files
 
 | File | Purpose |
 |---|---|
 | `src/index.js` | Entry point: starts the stores, then serves stdio or HTTP, and handles shutdown |
+| `src/tool-outcomes.js`, `src/mcp-request-log.js` | Classify tool results and emit bounded request and cart diagnostics |
 | `src/app.js` | Builds an MCP server: tool listing with annotations, read-only filtering, call routing and instructions |
 | `src/sentinel.js`, `src/pi-gateway.js`, `src/catalog-rpc.js`, `src/cart-rpc.js` | Private MCP and dedicated catalog and keyed cart RPC |
 | `src/sentinel-backup.js` | SQLite online backup, encryption, verification and restore |

@@ -2,6 +2,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+import { auditCall } from './tool-outcomes.js';
 import { AccountMonitor, ACCOUNT_TOOL } from './accounts.js';
 import { buildInstructions, createGroceryServer, forwardedTools } from './app.js';
 import { BASKET_TOOL } from './basket.js';
@@ -14,7 +15,6 @@ import { DbPreferenceStore } from './db/preferences.js';
 import { PRICE_HISTORY_TOOL } from './history.js';
 import { StoreError } from './normalize.js';
 import { ADD_BASKET_TOOL } from './order.js';
-import { cartJson } from './rami-cart.js';
 import { searchStore } from './search.js';
 import { createSentinelStoreRouter } from './sentinel-store-routing.js';
 import { FULL_VERSION } from './version.js';
@@ -141,6 +141,8 @@ export function createSentinelPeerDispatcher({ db, history, requestPi, accountRo
     const localScope = scopeFor(db, principal);
     const send = accountPort(requestPi, principal, localScope);
     const here = params && localNames.has(params.name);
+    const direct = params && !here && !catalogNames.has(params.name);
+    let listingError;
     let descriptor = { tools: [], scope: localScope };
     let online = false;
     if (!here || params.name === 'server_info') {
@@ -148,36 +150,23 @@ export function createSentinelPeerDispatcher({ db, history, requestPi, accountRo
         descriptor = await send('list');
         online = true;
       } catch (error) {
-        if (error.code !== 'PEER_UNAVAILABLE' || (params && params.name !== 'server_info')) throw error;
+        if (direct) listingError = error;
+        else if (error.code !== 'PEER_UNAVAILABLE' || (params && params.name !== 'server_info')) throw error;
       }
     }
     const { tools, scope } = descriptor;
     const scopedSend = accountPort(requestPi, principal, scope);
 
-    if (params && !here && !catalogNames.has(params.name)) {
-      if (!tools.some(tool => tool.name === params.name)) throw denied();
-      const started = Date.now();
+    if (direct) {
       const account = scope.find(a => params.name.startsWith(STORE_DEFS[a.store].toolPrefix)) ??
         scope.find(a => a.store === params.arguments.store);
-      let outcome = 'unconfirmed';
-      try {
-        const result = await scopedSend('call', { params });
-        outcome = result.isError || result.content?.some(part => part.type === 'text' && /"ok"\s*:\s*false/.test(part.text)) ? 'error' : 'ok';
-        if (account?.store === 'rami-levy') {
-          try {
-            const cart = cartJson(result);
-            if (['verified', 'partial', 'unverified'].includes(cart.verification)) outcome = cart.verification;
-            if (cart.error?.code === 'CART_SYNC_UNKNOWN') outcome = 'unconfirmed';
-          } catch { /* Forwarded tools can return plain text. */ }
-        }
-        return result;
-      } finally {
-        try {
-          recordAudit(db, { userId: principal.userId, storeAccountId: account?.id, tool: params.name, outcome, durationMs: Date.now() - started });
-        } catch {
-          // An audit failure must not turn a confirmed cart write into an apparent failure.
-        }
-      }
+      return auditCall(params, entry => recordAudit(db, {
+        ...entry, userId: principal.userId, storeAccountId: account?.id,
+      }), () => {
+        if (listingError) throw listingError;
+        if (!tools.some(tool => tool.name === params.name)) throw denied();
+        return scopedSend('call', { params });
+      }, () => Boolean(listingError));
     }
     if (params) rejectStores(params, scope);
     const allowedStores = new Set(scope.map(a => a.store));
@@ -209,7 +198,7 @@ export function createSentinelRelay(principal, requestSentinel, requestId) {
   const identity = { userId: principal.userId, role: principal.role, ...(principal.readOnly === true ? { readOnly: true } : {}) };
   const context = { principal: identity, ...(requestId && { requestId }) };
   const server = new Server({ name: 'grocery-mcp', version: FULL_VERSION }, {
-    capabilities: { tools: {} }, instructions: buildInstructions([], { readOnly: isReadOnly(identity) }),
+    capabilities: { tools: {} }, instructions: buildInstructions([], { dynamic: true, readOnly: isReadOnly(identity) }),
   });
   server.setRequestHandler(ListToolsRequestSchema, () => requestSentinel({ op: 'list', ...context }));
   server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {

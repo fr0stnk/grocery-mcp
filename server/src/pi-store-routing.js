@@ -69,7 +69,8 @@ export function createPiStoreRouter({ bindings, readOnly = false, cartExecutor, 
 
     if (request.op === ACCOUNT_STATUS_OPERATION) {
       if (typeof request.live !== 'boolean') throw invalid();
-      return { storeAccountId: binding.id, ...await bindings.status(binding, request.live) };
+      return { storeAccountId: binding.id, ...await bindings.status(binding, request.live),
+        cartWrites: !readOnly && request.principal.role !== 'viewer' && !request.principal.readOnly };
     }
     if (request.op === 'lookup' || request.op === 'delivery') {
       if (request.op === 'lookup' && (typeof request.query !== 'string' || !request.query.trim() || request.query.length > MAX_QUERY)) throw invalid();

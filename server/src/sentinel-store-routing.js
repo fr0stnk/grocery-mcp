@@ -1,6 +1,7 @@
 import { ACCOUNT_TOOL } from './accounts.js';
 import { createGroceryToolHandlers, serverInfo } from './app.js';
 import { BASKET_TOOL } from './basket.js';
+import { auditCall } from './tool-outcomes.js';
 import { RAMI_CART_WRITES } from './cart-args.js';
 import { STORE_DEFS } from './config.js';
 import { REGISTERED_ROLE } from './db/identities.js';
@@ -12,7 +13,7 @@ import { StoreError } from './normalize.js';
 import { ADD_BASKET_TOOL } from './order.js';
 import { cartJson } from './rami-cart.js';
 import { SEARCH_TOOL } from './search.js';
-import { ACCOUNT_STATUS_PEER_TIMEOUT_MS, accountStatusView, accountWarnings, firstConnectionStatus, readAccountStatus, SCOPED_ACCOUNT_TOOL } from './store-account-status.js';
+import { ACCOUNT_STATUS_PEER_TIMEOUT_MS, accountStatusView, accountWarnings, firstConnectionStatus, readAccountStatus, SCOPED_ACCOUNT_TOOL, unselectedStatus } from './store-account-status.js';
 import { bindingOf, checkBinding, checkExpectedAccount, isRecord, requireRoutingVersion, routeError, routedOwnerOnly, routedRead,
   STORE_ROUTING_VERSION, validAccountId, validStoreId } from './store-routing-contract.js';
 
@@ -30,7 +31,7 @@ const accountIdSchema = { type: 'string', minLength: 1, maxLength: 128, pattern:
   description: 'The selected account for this store. Required for writes after an explicit selection. Use the original account ID when retrying.' };
 const listAccountsTool = { name: LIST, description: 'List the store accounts you can use and any saved selections.',
   annotations: { readOnlyHint: true }, inputSchema: { type: 'object', properties: {}, additionalProperties: false } };
-const selectAccountTool = { name: SELECT, description: 'Select a store account for future store requests.',
+const selectAccountTool = { name: SELECT, description: 'Save a store selection before checking readiness. Even if the check fails, use account_status to confirm access and the next step.',
   annotations: { readOnlyHint: false }, inputSchema: { type: 'object', required: ['store', 'store_account_id'], additionalProperties: false,
     properties: { store: { type: 'string', enum: storeIds }, store_account_id: accountIdSchema } } };
 
@@ -63,7 +64,7 @@ export function createSentinelStoreRouter({ db, history, requestPi, accountOrigi
 
   function missingConnection(principal, store) {
     if (personalShufersal && !rights(principal).some(row => row.store === store) &&
-        !selections.list(principal.userId).some(row => row.store === store)) return firstConnectionStatus(store, accountOrigin);
+        !selections.list(principal.userId).some(row => row.store === store)) return firstConnectionStatus(store, readOnly(principal) ? null : accountOrigin);
     return null;
   }
 
@@ -120,10 +121,13 @@ export function createSentinelStoreRouter({ db, history, requestPi, accountOrigi
   function failureStatus(principal, store, error) {
     const id = error.storeAccountId;
     if (!id) throw error;
-    const grant = rights(principal).find(row => row.id === id && row.store === store);
+    const grants = rights(principal).filter(row => row.store === store);
+    const grant = grants.find(row => row.id === id);
+    const explicit = selections.list(principal.userId).some(row => row.id === id && row.store === store);
     const condition = !grant ? 'revoked' : error.code === 'ACCOUNT_RECONNECT_REQUIRED' ? 'missing' : 'unavailable';
-    return accountStatusView({ ...grant, id, store }, { condition }, {
-      owner: grant?.role === 'owner' && grant.ownerId === principal.userId,
+    return accountStatusView({ ...grant, id, store, explicit }, { condition }, {
+      canSelect: !readOnly(principal) && grants.length > 0,
+      owner: !readOnly(principal) && grant?.role === 'owner' && grant.ownerId === principal.userId,
       origin: error.code === 'ACCOUNT_SELECTION_CHANGED' ? null : accountOrigin, now: now(),
     });
   }
@@ -135,7 +139,7 @@ export function createSentinelStoreRouter({ db, history, requestPi, accountOrigi
       const confirmed = verifyCurrent(principal, fresh, legacy, false, true);
       if (confirmed.disconnected || (needsReconnect && snapshot.condition === 'unchecked')) snapshot.condition = 'missing';
       return accountStatusView(confirmed, snapshot, {
-        owner: confirmed.owner, origin: accountOrigin, now: now(),
+        owner: confirmed.manage, origin: accountOrigin, now: now(),
       });
     } catch (error) {
       if (live && error.code === 'ACCOUNT_SELECTION_CHANGED') throw error;
@@ -177,8 +181,9 @@ export function createSentinelStoreRouter({ db, history, requestPi, accountOrigi
           return [store, accountStatusView({ store }, { condition: 'unavailable' })];
         }
         if (!account) {
-          const status = missingConnection(principal, store);
-          return status ? [store, status] : null;
+          const granted = rights(principal).some(row => row.store === store);
+          return [store, granted ? unselectedStatus(store, !readOnly(principal)) :
+            missingConnection(principal, store) ?? firstConnectionStatus(store, null)];
         }
         checkExpectedAccount(account, id);
         return [store, await scopedStatus(principal, account, legacy, true)];
@@ -218,44 +223,41 @@ export function createSentinelStoreRouter({ db, history, requestPi, accountOrigi
     const [entry] = await describe(principal, [verifyCurrent(principal, account, [])]);
     if (entry.error) throw routeError(entry.error, id);
     verifyCurrent(principal, account, []);
-    return result({ store, storeAccountId: id, state: 'ready' });
+    return result({ store, storeAccountId: id, state: 'ready', selection: 'explicit', loginSaved: null,
+      liveCheck: 'unchecked', access: 'unknown', nextAction: 'check_status' });
   }
 
   async function forward(principal, account, legacy, params, expected, write) {
     const fresh = verifyCurrent(principal, account, legacy, write);
     if (routedOwnerOnly(params.name) && !fresh.manage) throw routeError('FORBIDDEN', fresh.id);
-    const started = Date.now();
-    let outcome = 'unconfirmed';
-    try {
-      const cart = params.name === ADD_BASKET_TOOL.name || RAMI_CART_WRITES.has(params.name);
-      const answer = await send('call', { principal, bindings: [fresh], accountId: fresh.id, expectedAccountId: expected, params },
-        fresh.id, { unavailable: write && cart ? 'CART_SYNC_UNCONFIRMED' : 'ACCOUNT_UNAVAILABLE' });
-      outcome = answer.isError || answer.content?.some(part => part.type === 'text' && /"ok"\s*:\s*false/.test(part.text)) ? 'error' : 'ok';
-      return answer;
-    } catch (error) {
-      outcome = error.code ?? 'unconfirmed';
-      throw error;
-    } finally {
-      try { recordAudit(db, { userId: principal.userId, storeAccountId: fresh.id, tool: params.name, outcome, durationMs: Date.now() - started }); }
-      catch { /* Preserve the outcome already confirmed by Pi. */ }
-    }
+    const cart = params.name === ADD_BASKET_TOOL.name || RAMI_CART_WRITES.has(params.name);
+    return send('call', { principal, bindings: [fresh], accountId: fresh.id, expectedAccountId: expected, params },
+      fresh.id, { unavailable: write && cart ? 'CART_SYNC_UNCONFIRMED' : 'ACCOUNT_UNAVAILABLE' });
   }
 
-  async function direct(principal, params, store) {
-    const { store_account_id: expected, ...args } = params.arguments;
-    const write = !routedRead(store, params.name);
-    const check = account => {
-      if (routedOwnerOnly(params.name) && !account.manage) throw routeError('FORBIDDEN', account.id);
-      checkExpectedAccount(account, expected, write && account.explicit);
-      if (write && !account.write) throw routeError('FORBIDDEN', account.id);
-    };
-    const saved = current(principal, store, [], expected);
-    if (saved) check(saved);
-    const legacy = usesLegacy(principal) ? await legacyBindings(saved?.id ?? expected) : [];
-    const account = saved ? verifyCurrent(principal, saved, legacy, write) : current(principal, store, legacy, expected);
-    if (!account) throw routeError('ACCOUNT_NOT_SELECTED', expected);
-    check(account);
-    return forward(principal, account, legacy, { ...params, arguments: args }, expected, write);
+  function direct(principal, params, store) {
+    let accountId, dispatched = false;
+    return auditCall(params, entry => recordAudit(db, {
+      ...entry, userId: principal.userId, storeAccountId: accountId,
+    }), async () => {
+      if (!validStoreId(store)) throw routeError('INVALID_ARGUMENT');
+      const { store_account_id: expected, ...args } = params.arguments;
+      const write = !routedRead(store, params.name);
+      const check = account => {
+        if (routedOwnerOnly(params.name) && !account.manage) throw routeError('FORBIDDEN', account.id);
+        checkExpectedAccount(account, expected, write && account.explicit);
+        if (write && !account.write) throw routeError('FORBIDDEN', account.id);
+      };
+      const saved = current(principal, store, [], expected);
+      if (saved) check(saved);
+      const legacy = usesLegacy(principal) ? await legacyBindings(saved?.id ?? expected) : [];
+      const account = saved ? verifyCurrent(principal, saved, legacy, write) : current(principal, store, legacy, expected);
+      if (!account) throw routeError('ACCOUNT_NOT_SELECTED', expected);
+      accountId = account.id;
+      check(account);
+      dispatched = true;
+      return forward(principal, account, legacy, { ...params, arguments: args }, expected, write);
+    }, () => !dispatched);
   }
 
   function local(principal, accounts, legacy, { allowed = new Set(accounts.map(a => a.store)), failures = new Map() } = {}) {
@@ -299,8 +301,7 @@ export function createSentinelStoreRouter({ db, history, requestPi, accountOrigi
     if (name === ACCOUNT_TOOL.name) return accountStatus(principal, args);
     if (preferenceNames.includes(name)) return local(principal, [], []).call(params);
     const store = name === ADD_BASKET_TOOL.name ? args.store : storeIds.find(id => name?.startsWith(STORE_DEFS[id].toolPrefix));
-    if (name === ADD_BASKET_TOOL.name && !validStoreId(store)) throw routeError('INVALID_ARGUMENT');
-    if (store) return direct(principal, params, store);
+    if (store || name === ADD_BASKET_TOOL.name) return direct(principal, params, store);
     if (name && ![...localNames, ...catalogNames].includes(name)) throw routeError('FORBIDDEN');
 
     const wanted = [...(Array.isArray(args?.stores) ? args.stores : []), ...[args?.source?.store, args?.store].filter(Boolean)];
@@ -361,12 +362,12 @@ export function createSentinelStoreRouter({ db, history, requestPi, accountOrigi
       const ready = descriptor.filter(entry => !entry.error || entry.catalog).flatMap(entry => {
         try { return [{ ...entry, account: verifyCurrent(principal, entry.account, legacy) }]; } catch { return []; }
       });
-      const listed = await local(principal, [], []).list();
+      const listed = await local(principal, ready.map(entry => entry.account), legacy).list();
       const writes = ready.filter(({ account, tools }) => account.write && tools.some(t => t.name === ADD_BASKET_TOOL.name)).map(row => row.account);
       return { tools: [...listed.tools.filter(t => localNames.includes(t.name) || (ready.length && catalogNames.includes(t.name))),
         SCOPED_ACCOUNT_TOOL, listAccountsTool, ...(readOnly(principal) ? [] : [selectAccountTool]),
         ...ready.flatMap(({ account, tools }) => tools.filter(t => t.name !== ADD_BASKET_TOOL.name && (!routedOwnerOnly(t.name) || account.manage) &&
-          (account.write || t.annotations?.readOnlyHint === true)).map(t => scopedTool(t, { explicit: account.explicit, write: !routedRead(account.store, t.name) }))),
+          (account.write || (t.annotations?.readOnlyHint === true && routedRead(account.store, t.name)))).map(t => scopedTool(t, { explicit: account.explicit, write: !routedRead(account.store, t.name) }))),
         ...(writes.length ? [basketWriteTool(writes)] : []),
       ] };
     }
