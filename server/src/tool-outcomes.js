@@ -4,6 +4,7 @@ import { fitsRamiCartPrecision, RAMI_CART_WRITES } from './cart-args.js';
 const tools = new Set([
   'server_info', 'account_status', 'search_all_stores', 'compare_basket', 'add_basket_to_cart', 'price_history',
   'list_preferences', 'save_preference', 'remove_preference', 'list_store_accounts', 'select_store_account',
+  'plan_basket', 'preview_cart_change', 'apply_cart_change', 'get_cart_change',
   ...['status', 'login', 'search_products', 'view_cart', 'add_to_cart', 'remember_choice', 'list_choices', 'forget_choice',
     'fill_cart_from_list', 'set_quantity', 'remove_from_cart', 'list_orders', 'get_order', 'add_order_to_cart', 'list_saved_lists',
     'get_saved_list', 'add_saved_list_to_cart', 'list_delivery_slots', 'choose_delivery_slot'].map(name => `shufersal_${name}`),

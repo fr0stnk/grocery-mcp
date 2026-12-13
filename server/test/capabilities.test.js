@@ -280,3 +280,76 @@ test('verification keeps the original rows, quantity units and repeated addition
   });
   assert.equal(entries[0].outcome, 'unverified', 'changing the input during execution cannot change the expected rows');
 });
+
+test('v1 diagnostics recognize the four names without enabling the tools or exposing a preview', async () => {
+  const names = ['plan_basket', 'preview_cart_change', 'apply_cart_change', 'get_cart_change'];
+  const handlers = createGroceryToolHandlers([fake]);
+  assert.ok((await handlers.list()).tools.every(tool => !names.includes(tool.name)));
+  const args = { version: 1, preview_id: randomUUID(), store_account_id: marker, idempotency_key: marker, confirm: true };
+  const lines = [{ index: 0, before: 2, target: 4, observed: 4 }];
+  const success = { version: 1, preview_id: args.preview_id, state: 'verified', complete: true, store: 'shufersal', lines };
+  const logs = [];
+  function call(message, input = args, name = names[2]) {
+    const trace = beginMcpRequest('local', 'http', { enabled: true, write: line => logs.push(line) });
+    trace.message({ method: 'tools/call', params: { name, arguments: input } });
+    if (message) trace.response(message);
+    trace.finish();
+    return JSON.parse(logs.at(-1));
+  }
+  for (const name of names) {
+    const entry = call({ result: text(success) }, args, name);
+    assert.equal(entry.tool, name);
+    assert.equal(entry.outcome, 'ok');
+    assert.equal(entry.cart_outcome, name === names[2] ? 'verified' : undefined);
+  }
+  for (const state of ['not_sent', 'pending', 'rejected', 'unknown', 'unverified', 'partial']) {
+    const entry = call({ result: text({ ...success, complete: false, state, lines: undefined }) });
+    assert.equal(entry.cart_outcome, state);
+  }
+  for (const patch of [{ version: 2 }, { preview_id: randomUUID() }, { store: rami }, { state: marker }, { complete: false },
+    { lines: [] }, { lines: [null] }, { lines: [...lines, ...lines] }, { lines: [{ ...lines[0], observed: 2 }] },
+    { lines: [{ index: 0, before: 3, target: 3, observed: 3 }] }, { lines: [{ index: 0, before: 1, target: 31, observed: 31 }] },
+    { counts: { complete: true, requestedLines: 2, added: 1 } }, { counts: null },
+    { counts: { complete: true, requestedLines: 1, added: 1, verified: 0 } }]) {
+    const entry = call({ result: text({ ...success, ...patch }) });
+    assert.ok(['unknown', 'unverified'].includes(entry.cart_outcome));
+  }
+  for (const change of [{ confirm: false }, { version: 0 }, { preview_id: marker }]) {
+    assert.equal(call({ result: text(success) }, { ...args, ...change }).cart_outcome, 'unknown');
+  }
+  assert.equal(call().cart_outcome, 'unknown');
+  for (const code of ['FORBIDDEN', 'ACCOUNT_UNAVAILABLE', 'PEER_UNAVAILABLE', marker]) {
+    const error = { code, message: marker };
+    const rpc = call({ error });
+    assert.deepEqual([rpc.outcome, rpc.cart_outcome], ['rpc_error', 'unknown']);
+    const tool = call({ result: { ...text({ error }), isError: true } });
+    assert.deepEqual([tool.outcome, tool.cart_outcome], ['tool_error', 'unknown']);
+  }
+  assert.equal(call({ error: { code: 'INVALID_ARGUMENT' } }, { ...args, confirm: false }).cart_outcome, 'rejected');
+  assert.equal(call({ error: { code: 'CART_CHANGE_NOT_SENT' } }).cart_outcome, 'not_sent');
+  for (const secret of [marker, args.preview_id, 'observed', 'target', 'before', 'idempotency_key']) assert.ok(!logs.join('').includes(secret));
+});
+
+test('the legacy dispatcher audits a grant revoked while waiting for the list and sends no write', async t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  migrate(db);
+  const principal = { userId: ensureLocalOwner(db, {}).id, role: 'owner' };
+  ensureEnvironmentStoreAccount(db, fake.id, principal.userId);
+  let writes = 0;
+  const dispatch = createSentinelPeerDispatcher({ db, requestPi: async request => {
+    if (request.op === 'list') {
+      db.prepare('DELETE FROM store_access WHERE user_id=?').run(principal.userId);
+      return { scope: request.scope, tools: [{ name: basket }] };
+    }
+    writes++;
+    return text(verified);
+  } });
+  const params = { name: basket, arguments: { store: fake.id, items: [{ name: marker, productId: 'P_45', quantity: 3 }] } };
+  await assert.rejects(dispatch({ op: 'call', principal, params }), { code: 'FORBIDDEN' });
+  assert.equal(writes, 0);
+  const rows = db.prepare('SELECT tool,outcome,details FROM audit_log').all();
+  assert.equal(rows.length, 1);
+  assert.deepEqual([rows[0].tool, rows[0].outcome, JSON.parse(rows[0].details).delivery], [basket, 'rejected', 'rpc_error']);
+  assert.doesNotMatch(JSON.stringify(rows), /private-fixture|P_45|quantity/);
+});

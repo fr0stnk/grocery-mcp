@@ -164,6 +164,10 @@ export function createSentinelPeerDispatcher({ db, history, requestPi, accountRo
         ...entry, userId: principal.userId, storeAccountId: account?.id,
       }), () => {
         if (listingError) throw listingError;
+        // The user or the grants may have changed while awaiting the remote list.
+        actor(db, principal);
+        const grants = scopeFor(db, principal);
+        if (scope.some(entry => !grants.some(a => a.id === entry.id && a.store === entry.store && (!entry.write || a.write)))) throw denied();
         if (!tools.some(tool => tool.name === params.name)) throw denied();
         return scopedSend('call', { params });
       }, () => Boolean(listingError));

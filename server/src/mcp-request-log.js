@@ -21,6 +21,30 @@ const transports = new Set(['http', 'stdio', 'peer']);
 const reasons = new Set(['aborted', 'server_error', 'rejected', 'auth_denied', 'auth_error', 'invalid_json', 'notified',
   'superseded', 'input_error', 'transport_error', 'rpc_error']);
 const httpStatus = status => Number.isInteger(status) && status >= 100 && status <= 599 ? status : null;
+const applyStates = new Set(['not_sent', 'pending', 'rejected', 'unknown', 'unverified', 'partial', 'verified']);
+
+// The preview reference is used only for correlation within this request.
+function applyOutcome(message, previewId) {
+  const body = toolBody(message?.result);
+  if (message?.error || message?.result?.isError || body?.error) {
+    const code = message?.error?.code ?? body?.error?.code;
+    if (code === 'INVALID_ARGUMENT' || code === 'IDEMPOTENCY_KEY_CONFLICT') return 'rejected';
+    if (code === 'CART_CHANGE_NOT_SENT') return 'not_sent';
+    // Even FORBIDDEN can follow dispatch if the grant changed during the write.
+    return 'unknown';
+  }
+  if (!previewId || body?.version !== 1 || body.preview_id !== previewId || body.store !== 'shufersal' ||
+      !applyStates.has(body.state) || body.complete !== (body.state === 'verified')) return 'unknown';
+  if (body.state !== 'verified') return body.state;
+  const { lines, counts } = body;
+  if (body.reason || body.canApply || body.ok === false || !Array.isArray(lines) || lines.length < 1 || lines.length > 10) return 'unverified';
+  if (counts !== undefined && (counts?.complete !== true || counts.requestedLines !== lines.length ||
+      counts.added !== lines.length || counts.needsAttention || counts.alreadyInCart || counts.rejected ||
+      (counts.verified !== undefined && counts.verified !== lines.length))) return 'unverified';
+  return lines.every((line, index) => line?.index === index &&
+    Number.isInteger(line.before) && line.before >= 0 && Number.isInteger(line.target) &&
+    line.target > line.before && line.target <= 30 && line.observed === line.target) ? 'verified' : 'unverified';
+}
 
 export const currentMcpRequestId = () => requestContext.getStore();
 export function withMcpRequestId(id, run) {
@@ -53,7 +77,7 @@ export function beginMcpRequest(ingress, transport, { enabled = mcpRequestLogEna
   let rpc = 'unknown';
   let tool = null;
   let outcome = 'ok';
-  let facts, cartOutcome;
+  let facts, cartOutcome, previewId;
   let done = false;
   const duration = (key, end) => phases[key] ? elapsed(phases[key].start, phases[key].end ?? end) : null;
   return {
@@ -66,6 +90,11 @@ export function beginMcpRequest(ingress, transport, { enabled = mcpRequestLogEna
       if (rpc === 'tools/call') {
         tool = knownTool(message.params?.name);
         if (cartChange(tool)) facts = requestFacts(tool, message.params.arguments);
+        if (tool === 'apply_cart_change') {
+          const args = message.params.arguments;
+          if (args?.version === 1 && args.confirm === true && validMcpRequestId(args.preview_id)) previewId = args.preview_id;
+          cartOutcome = 'unknown';
+        }
       }
     },
     phase(key, start = performance.now()) {
@@ -75,6 +104,7 @@ export function beginMcpRequest(ingress, transport, { enabled = mcpRequestLogEna
     response(message) {
       const state = message?.error ? 'rpc_error' : message?.result?.isError === true ? 'tool_error' : 'ok';
       if (facts) cartOutcome = toolOutcome(tool, { ...facts, body: toolBody(message?.result), isError: message?.result?.isError, error: message?.error });
+      if (tool === 'apply_cart_change' && !message?.method) cartOutcome = applyOutcome(message, previewId);
       if (priorities[state] > priorities[outcome]) outcome = state;
     },
     finish({ status = null, reason } = {}) {
