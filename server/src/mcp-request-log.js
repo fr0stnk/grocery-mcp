@@ -27,13 +27,13 @@ export function withMcpRequestId(id, run) {
   return validMcpRequestId(id) ? requestContext.run(id, run) : run();
 }
 
-export function recordCartRequestOutcome({ operation, outcome, operationId, duration, replay, writeOutcome, upstream, body }) {
+export function recordCartRequestOutcome({ operation, outcome, operationId, duration, replay, writeOutcome, upstream, body, args }) {
   const requestId = currentMcpRequestId();
   if (!requestId || !mcpRequestLogEnabled() || !cartOutcomes.has(outcome) || !validMcpRequestId(operationId) ||
       (!RAMI_CART_WRITES.has(operation) && operation !== 'add_basket_to_cart')) return;
   try {
     const result = outcome === 'unknown' ? 'unknown' : outcome === 'no_write' ? 'rejected' :
-      outcome.startsWith('legacy') ? 'unverified' : toolOutcome(operation, { body });
+      outcome.startsWith('legacy') ? 'unverified' : toolOutcome(operation, { body, ...requestFacts(operation, args) });
     writeLine(JSON.stringify({ event: 'rami_cart_sync', at: new Date().toISOString(), request_id: requestId,
       version: BUILD.version, commit: BUILD.commit, adapter_commit: BUILD.upstream['rami-levy'],
       store: 'rami-levy', operation, operation_id: operationId, duration_ms: Number.isFinite(duration) && duration >= 0 ? elapsed(0, duration) : null,
@@ -65,7 +65,7 @@ export function beginMcpRequest(ingress, transport, { enabled = mcpRequestLogEna
         typeof method === 'string' && message.id === undefined ? 'notification' : 'unknown';
       if (rpc === 'tools/call') {
         tool = knownTool(message.params?.name);
-        if (cartChange(tool)) facts = requestFacts(message.params.arguments);
+        if (cartChange(tool)) facts = requestFacts(tool, message.params.arguments);
       }
     },
     phase(key, start = performance.now()) {

@@ -1,4 +1,4 @@
-import { RAMI_CART_WRITES } from './cart-args.js';
+import { fitsRamiCartPrecision, RAMI_CART_WRITES } from './cart-args.js';
 
 // Do not copy adapter names or exception codes into diagnostics.
 const tools = new Set([
@@ -24,7 +24,7 @@ export const cartChange = name => name === 'add_basket_to_cart' || RAMI_CART_WRI
 
 export function toolBody(response) {
   const parts = response?.content;
-  if (parts?.length !== 1 || parts[0]?.type !== 'text' || typeof parts[0].text !== 'string') return null;
+  if (!Array.isArray(parts) || parts.length !== 1 || parts[0]?.type !== 'text' || typeof parts[0].text !== 'string') return null;
   try {
     const body = JSON.parse(parts[0].text);
     return body && typeof body === 'object' && !Array.isArray(body) ? body : null;
@@ -41,28 +41,91 @@ export function lineCounts(body) {
   return counts;
 }
 
-function confirmsRows(name, body, rows) {
-  // A clear has no item rows. Only the separate empty-cart check can confirm it.
-  if (name === 'rami_levy_clear_cart') return body.ok === true && body.verification === 'verified' &&
-    body.totals?.mismatch === false && Array.isArray(body.results) && !rows.length;
-  const remove = name === 'rami_levy_remove_item';
-  if (!rows.length || !rows.every(row => row?.status === (remove ? 'removed' : 'added') &&
-      typeof row.productId === 'string' && row.productId.trim() && Number.isFinite(row.cartQuantity) &&
-      (remove ? row.cartQuantity === 0 : Number.isFinite(row.quantity) && row.quantity > 0 && row.cartQuantity >= row.quantity))) return false;
-  if (name === 'add_basket_to_cart') {
-    if (body.added !== rows.length || body.rejected !== 0 || (body.accepted !== undefined && body.accepted !== rows.length)) return false;
-    if (body.store === 'shufersal') return body.verification === undefined || body.verification === 'verified';
-    if (body.store !== 'rami-levy') return false;
-  } else if (!RAMI_CART_WRITES.has(name) || body.ok !== true || body.rejected?.length) return false;
-  return body.verification === 'verified';
+const basket = 'add_basket_to_cart';
+const remove = 'rami_levy_remove_item';
+const clear = 'rami_levy_clear_cart';
+const reorder = 'rami_levy_reorder_from_history';
+
+function code(store, productId) {
+  if (typeof productId !== 'string' || !productId.trim()) return null;
+  if (store === 'shufersal') return /^P_\d+(?:_\d+)?$/i.test(productId) ? productId.toUpperCase() : null;
+  return store === 'rami-levy' ? productId : null;
+}
+
+function expectedLine(name, store, item) {
+  if (!item || typeof item !== 'object' || Array.isArray(item)) return null;
+  const id = code(store, item.productId);
+  if (!id || (item.store !== undefined && item.store !== store)) return null;
+  if (name === remove) return { id };
+  const quantity = name === basket ? item.quantity : item.qty;
+  if (quantity !== undefined && (!Number.isFinite(quantity) || quantity <= 0 || (name === basket && quantity > 100))) return null;
+  return { id, quantity: quantity ?? 1, unit: item.unit, priceBasis: item.priceBasis };
+}
+
+function matchesQuantity(store, line, row) {
+  if (row.quantity !== line.quantity || row.cartQuantity <= 0 ||
+      (line.unit !== undefined && line.unit !== row.unit) ||
+      (line.priceBasis !== undefined && line.priceBasis !== row.priceBasis) ||
+      (row.unit !== undefined && row.priceBasis !== undefined && row.priceBasis !== row.unit)) return false;
+  const basis = row.priceBasis ?? row.unit;
+  if (basis !== undefined && !['unit', 'kg', 'package'].includes(basis)) return false;
+  if (basis === 'unit' || basis === 'package') return Number.isInteger(row.quantity) && Number.isInteger(row.cartQuantity);
+  return store === 'shufersal' ? Number.isInteger(row.quantity * 2) && Number.isInteger(row.cartQuantity * 2) :
+    fitsRamiCartPrecision(row.quantity) && fitsRamiCartPrecision(row.cartQuantity);
+}
+
+// Keep a bounded snapshot in memory only. Never spread these fields into audit entries.
+export function requestFacts(name, args) {
+  const preview = args?.dry_run === true;
+  const store = name === basket ? args?.store : 'rami-levy';
+  const direct = name === 'rami_levy_add_item' || name === remove;
+  const items = direct ? [args] : name === basket || name === 'rami_levy_add_items' ? args?.items : null;
+  const expected = Array.isArray(items) && items.length <= (name === basket ? 60 : 100)
+    ? items.map(item => expectedLine(name, store, item)) : null;
+  const validMode = args?.dry_run === undefined || typeof args.dry_run === 'boolean';
+  return { preview, matches: (body, rows) => {
+    if (!validMode || preview || (body.dryRun !== undefined && body.dryRun !== false)) return false;
+    if (name === basket) {
+      if (body.store !== store || body.dryRun !== false || body.requested !== rows.length ||
+          body.accepted !== rows.length || body.added !== rows.length || body.rejected !== 0) return false;
+      if (store !== 'shufersal' && body.verification !== 'verified') return false;
+    } else {
+      if (!RAMI_CART_WRITES.has(name) || body.ok !== true || body.verification !== 'verified' ||
+          (body.store !== undefined && body.store !== store) ||
+          (body.rejected !== undefined && (!Array.isArray(body.rejected) || body.rejected.length))) return false;
+      if (name === clear) return body.totals?.mismatch === false && Array.isArray(body.results) && rows.length === 0;
+    }
+    // Reorder derives its lines from history. The adapter's added list describes that submission.
+    const lines = name === reorder && Array.isArray(body.added) && body.added.length === rows.length ?
+      body.added.map(item => expectedLine(name, store, item)) : expected;
+    if (!rows.length || lines?.length !== rows.length) return false;
+    const totals = new Map();
+    return rows.every((row, i) => {
+      const line = lines[i];
+      if (!line || code(store, row?.productId) !== line.id || !Number.isFinite(row.cartQuantity) ||
+          (row.store !== undefined && row.store !== store) || row.safeToRetry === true) return false;
+      if (name === remove) return row.status === 'removed' && row.cartQuantity === 0;
+      if (row.status !== 'added' || !matchesQuantity(store, line, row)) return false;
+      // Repeated product lines must agree on the final quantity and cover the combined addition.
+      const previous = totals.get(line.id);
+      const sum = (previous?.sum ?? 0) + line.quantity;
+      const basis = row.priceBasis ?? row.unit;
+      if (previous && (previous.cartQuantity !== row.cartQuantity || previous.basis !== basis)) return false;
+      totals.set(line.id, { sum, cartQuantity: row.cartQuantity, basis });
+      return row.cartQuantity + 1e-8 >= sum;
+    });
+  } };
 }
 
 // A reply can be delivered successfully even when no item was confirmed.
-export function toolOutcome(name, { body, error, isError = false, preview = false, requested, store, notSent = false } = {}) {
+export function toolOutcome(name, { body, error, isError = false, preview = false, matches, notSent = false } = {}) {
   if (!cartChange(name)) return error || isError || body?.ok === false || body?.error ? 'error' : 'ok';
   const code = error?.code ?? body?.error?.code;
   if (notSent || refused.has(code)) return 'rejected';
-  if ((preview || body?.dryRun === true) && !RAMI_CART_WRITES.has(name)) return error || isError || body?.error ? 'rejected' : 'preview';
+  if (preview && !RAMI_CART_WRITES.has(name)) {
+    if (error || isError || body?.error) return 'rejected';
+    return body?.dryRun === false ? 'unverified' : 'preview';
+  }
   if (uncertain.has(code) || error || ['network_error', 'internal_error'].includes(body?.reason)) return 'unknown';
   if (!body) return isError ? 'unknown' : 'unverified';
 
@@ -74,20 +137,16 @@ export function toolOutcome(name, { body, error, isError = false, preview = fals
   if (counts.added + counts.removed && (counts.rejected || counts.unverified)) return 'partial';
   if (body.ok === false && ['auth_expired', 'not_found', 'rejected', 'invalid_args', 'not_in_cart'].includes(body.reason)) return 'rejected';
   if (isError || body.error) return 'unknown';
-  if (body.ok === false || body.complete !== true || body.totals?.mismatch || body.unverified || rows.length > 100 ||
-      (store && name === 'add_basket_to_cart' && store !== body.store) ||
-      (requested !== undefined && requested !== rows.length) || (body.requested !== undefined && body.requested !== rows.length)) return 'unverified';
-  return confirmsRows(name, body, rows) ? 'verified' : 'unverified';
-}
-
-export function requestFacts(args) {
-  return { preview: args?.dry_run === true, requested: Array.isArray(args?.items) ? args.items.length : undefined,
-    store: ['shufersal', 'rami-levy'].includes(args?.store) ? args.store : null };
+  if ((body.ok !== undefined && body.ok !== true) || body.complete !== true || body.verificationCode || body.totals?.mismatch || rows.length > 100 ||
+      (body.unverified !== undefined && body.unverified !== 0) || (body.verification !== undefined && body.verification !== 'verified') ||
+      (body.requested !== undefined && body.requested !== rows.length)) return 'unverified';
+  return matches?.(body, rows) ? 'verified' : 'unverified';
 }
 
 /** A failed audit sink cannot replace a result, mask a denial or cause a retry. */
 export async function auditCall({ name, arguments: args }, record, run, notSent = () => false) {
   const start = Date.now();
+  const facts = cartChange(name) ? requestFacts(name, args) : null;
   let response, error;
   try {
     response = await run();
@@ -98,7 +157,7 @@ export async function auditCall({ name, arguments: args }, record, run, notSent 
   } finally {
     try {
       const body = toolBody(response);
-      const outcome = toolOutcome(name, { body, error, isError: response?.isError, notSent: notSent(), ...requestFacts(args) });
+      const outcome = toolOutcome(name, { body, error, isError: response?.isError, notSent: notSent(), ...facts });
       const details = { delivery: error ? 'rpc_error' : response?.isError ? 'tool_error' : 'ok' };
       if (cartChange(name)) details.counts = lineCounts(body);
       if (name === 'search_all_stores' || name === 'compare_basket') {

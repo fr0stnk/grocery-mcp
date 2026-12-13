@@ -93,7 +93,7 @@ export function createCartJournal(db, file) {
       legacySuccess ? withBody(response, describeRamiWrite(body, operation, args, {
       legacy: true, acknowledged: new Set(accepted.map(line => line.productId)),
     })) : response;
-    recordCartRequestOutcome({ ...evidence, operation, operationId: row.id, duration: performance.now() - started, replay: true,
+    recordCartRequestOutcome({ ...evidence, operation, args, operationId: row.id, duration: performance.now() - started, replay: true,
       outcome: legacySuccess ? 'legacy_unverified' : row.status === 'unknown' ? 'unknown' : body?.verification ?? row.status,
       body: result === response ? body : JSON.parse(result.content[0].text) });
     return result;
@@ -198,7 +198,7 @@ export function createCartJournal(db, file) {
           // Leave the original row reserved if the database cannot record the outcome.
           throw attempted ? unknown() : cartJournalUnavailable();
         }
-        recordCartRequestOutcome({ ...evidence, operation, operationId: id, duration: performance.now() - started, replay: false,
+        recordCartRequestOutcome({ ...evidence, operation, args, operationId: id, duration: performance.now() - started, replay: false,
           outcome: status === 'unknown' ? status : resultBody.verification ?? status, body: resultBody });
         return response;
       } finally {
