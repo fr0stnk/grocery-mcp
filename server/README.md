@@ -184,12 +184,38 @@ The combined MCP server uses the same cart journal for HTTP and stdio. Rami Levy
 
 - `IDEMPOTENCY_KEY_CONFLICT` means the account already used the key for different arguments or a different tool.
 - `CART_SYNC_IN_PROGRESS` means the account has a cart change running. Retry the same request with the same key after it finishes.
-- `CART_SYNC_UNKNOWN` means the store may have applied the change. Inspect the cart on the retailer's site before choosing the next action. The server will not resend the request with that key, including after a restart. An executor that exited mid-call releases the account for a new independent request.
+- `CART_SYNC_UNKNOWN` means the store may have applied the change. A lost response, an interrupted executor or a failure to save the result after sending can leave this state. An authorized replay with the same key and arguments never resends the change. The original caller can retrieve the saved response. Other authorized shoppers receive only the unknown-outcome error for that key.
+- `CART_RECONCILIATION_REQUIRED` means an earlier unknown outcome has paused new changes to this account. The new request was never sent. This also covers unkeyed changes, removals and clears. Reads, previews and other accounts remain available. An acknowledged write with `verification: "unverified"` due only to a missing independent read does not pause the account.
 - `CART_SYNC_UNAVAILABLE` means the journal was unavailable before the write. The server requires a durable reservation before contacting the adapter for a mutation. The server returns `INVALID_ARGUMENT` for a key supplied on a Shufersal request.
 
 Calls without a key are recorded and serialized with other writes, including `rami_levy_remove_item` and `rami_levy_clear_cart`. A dry run reserves no key. A completed journal write can carry an unverified storefront outcome. The journal records the account, caller ID, operation, timestamps and the safe fields needed for replay. A local rollback leaves the retailer outcome unknown.
 
 The guarantee covers combined processes on the same host sharing both the grocery database volume and the Rami Levy cart volume. Keep `grocery.db` and its adjacent `.cart-locks` directory on local storage. Linux uses the kernel advisory lock via `flock` (included in the Docker base image), and other platforms use a separate SQLite gate file. Direct calls to a standalone retailer adapter or edits on the retailer's website are outside this guarantee. The default Rami adapter runs its cart handlers in the combined process, so the account lock remains held after an MCP request times out until the handler finishes.
+
+#### Reconciling an unknown Rami Levy write
+
+The retailer receives a full cart replacement. A new addition from a stale local copy could erase a change that the retailer already applied. Only a local operator with access to the existing journal and adapter files can resume writes. The command has no MCP endpoint and sends nothing to the store.
+
+1. Ask everyone using this account to pause other changes. Confirm the active store account, branch and fulfillment method with its owner. From the repository root, use the same files and paths as the combined server. Get the pending operation ID with the read-only command below. A null ID means there is no pending operation. If a request is still running, wait for it to finish and check again.
+
+   ```sh
+   node server/src/reconcile-rami-cart.js --status --journal "$JOURNAL" --account "$STORE_ACCOUNT_ID"
+   ```
+
+2. Reload the retailer checkout and independently inspect **every** product ID and quantity. Compare them with the local `rami_levy_view_cart` result. A local view alone cannot establish the retailer's state. If the retailer has applied a change missing locally, preserve the differences and consult the owner. Only with their explicit agreement, manually align the cart in the retailer interface with the local copy. Reload and recheck the complete retailer cart. Leave writes paused if the owner wants to keep a difference or the context cannot be confirmed.
+3. Supply the fresh retailer snapshot on standard input from a protected file. The following synthetic example shows the required JSON shape. Use one entry per product, numeric quantities with up to two decimal places and `[]` only for a confirmed empty cart.
+
+   ```json
+   {"storeAccountId":"example-account","operationId":"example-operation","branch":"412","complete":true,"items":[{"productId":"101","quantity":1.25}]}
+   ```
+
+   ```sh
+   node server/src/reconcile-rami-cart.js --journal "$JOURNAL" --cart "$CART_DB" < "$RETAILER_SNAPSHOT"
+   ```
+
+4. Expect `{"resolved":true}` and recheck status. The command holds the account lock, checks the owner, operation, branch and mirror, and compares the entire cart. An exact match records the resolution while retaining the original journal and replay result. No write is retried. A mismatch keeps the account paused. There is no force option.
+
+Schema 10 gives the adapter's local copy a persistent identity at send time. For older operations, use the original account's configured adapter path and branch (`RAMI_LEVY_DB_PATH` and `RAMI_LEVY_STORE` where set), or its original isolated account directory. Schema 9 did not record the original mirror identity. Verify that context independently before recovery. Migration preserves unresolved history unless a later complete verified write established a new baseline.
 
 ### `server_info` and version reporting
 
@@ -280,7 +306,7 @@ The bridge connects to `GROCERY_BRIDGE_URL` (default `http://127.0.0.1:8791/mcp`
 The server keeps its state in SQLite, `grocery.db` under `GROCERY_DATA_DIR` (the `grocery-data` volume in Docker), opened in WAL mode so the HTTP server and one-shot stdio runs can share it. `src/db/` holds:
 
 - `migrations.js`: numbered, append-only migrations, applied in order at start. The SQL avoids SQLite-only features (TEXT ids and timestamps, encrypted values as TEXT), so the database can move to PostgreSQL later with a new driver and a data copy.
-- the tables: `users`, `store_accounts` (one Shufersal or Rami Levy login, owned by the person who connected it), `store_access` (who may use which store account, as `owner`, `shopper` or `viewer`), `addresses`, `preferences` (per person), `carts` and `cart_syncs` (per store account, with idempotency keys), `audit_log` and `prices`;
+- the tables include `users`, `store_accounts` (one Shufersal or Rami Levy login, owned by the person who connected it), `store_access` (who may use which store account, as `owner`, `shopper` or `viewer`), `addresses`, `preferences` (per person), `carts`, `cart_syncs` (per store account, with idempotency keys), `cart_reconciliations` (pending and resolved operations), `audit_log` and `prices`
 - `vault.js`: envelope encryption for secrets and personal data. Each value gets its own random AES-256-GCM key, wrapped by the master key `GROCERY_MASTER_KEY`, which lives only in the server's environment. The row and field are bound as associated data, so a value copied elsewhere does not open. Retired keys in `GROCERY_MASTER_KEYS_OLD` keep old values readable after a rotation.
 - `bootstrap.js`: run at every start, it adds what is missing. Until sign-in arrives there is one person, the owner, with a store account for each configured store whose login still comes from the environment (`status: environment`). Older `preferences.json` and `price-history.db` files are imported once and renamed with `.imported`.
 
@@ -646,6 +672,7 @@ The tests use stand-in adapters from `test/fixtures/`, so they need no credentia
 | `src/rami-catalog.js` | Client for Rami Levy's public catalog search |
 | `src/rami-cart.js` | Runs the pinned adapter's Rami Levy cart handlers and captures the sync outcome |
 | `src/rami-cart-confirmation.js` | Checks independent snapshots, reconciles proven quantities and reports verification |
+| `src/reconcile-rami-cart.js` | Local operator command to compare a complete retailer snapshot and resolve an uncertain cart write |
 
 `src/app.js` uses the SDK's low-level `Server` class to publish the adapters' JSON Schemas. The combined server adds `idempotency_key` to the supported Rami Levy write tools.
 
