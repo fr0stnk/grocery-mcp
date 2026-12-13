@@ -204,7 +204,7 @@ test('signed-in MCP relay routes central preferences and the legacy store catalo
   assert.equal(body(await call('limited', 'shufersal_list_orders')).error.code, 'FORBIDDEN');
   assert.equal(body(await call('limited', 'search_all_stores', { query: 'חלב', stores: [shuf] })).error.code, 'FORBIDDEN');
   assert.equal(body(await call('shopper', 'shufersal_list_orders')).store, shuf);
-  const audit = central.prepare('SELECT user_id, store_account_id, outcome FROM audit_log WHERE tool = ?').get('shufersal_list_orders');
+  const audit = central.prepare('SELECT user_id, store_account_id, outcome FROM audit_log WHERE tool = ? ORDER BY rowid DESC').get('shufersal_list_orders');
   assert.deepEqual({ ...audit }, { user_id: 'shopper', store_account_id: scopes[shuf], outcome: 'ok' });
   assert.ok(body(await call('shopper', 'compare_basket', { source: { store: shuf } })).items.length);
   assert.ok(!(await call('shopper', 'save_preference', { name: 'milk', query: 'חלב' })).isError);
@@ -215,6 +215,13 @@ test('signed-in MCP relay routes central preferences and the legacy store catalo
   const args = { store: rami, items: [item], idempotency_key: 'relay-key' };
   const added = await call('shopper', add, args);
   assert.equal(body(added).verification, 'unverified');
+  const latest = () => central.prepare('SELECT outcome, details FROM audit_log WHERE tool = ? ORDER BY rowid DESC').get(add);
+  assert.equal(latest().outcome, 'unverified');
+  assert.equal(JSON.parse(latest().details).delivery, 'ok');
+  for (const log of [ingressLog, peerLog]) {
+    assert.equal(JSON.parse(log.at(-1)).outcome, 'ok');
+    assert.equal(JSON.parse(log.at(-1)).cart_outcome, 'unverified');
+  }
   assert.deepEqual(cartRequestIds, [JSON.parse(ingressLog.at(-1)).request_id]);
   assert.deepEqual(await call('shopper', add, args), added);
   assert.equal(sends, 1);
@@ -223,6 +230,9 @@ test('signed-in MCP relay routes central preferences and the legacy store catalo
   assert.equal(sends, 2);
   db.prepare("UPDATE store_access SET role='viewer' WHERE user_id='shopper' AND store_account_id=?").run(scopes[rami]);
   assert.equal(body(await call('shopper', add, args)).error.code, 'FORBIDDEN');
+  assert.equal(latest().outcome, 'rejected');
+  assert.equal(JSON.parse(peerLog.at(-1)).cart_outcome, 'rejected');
+  assert.equal(JSON.parse(ingressLog.at(-1)).cart_outcome, 'rejected');
   central.prepare("UPDATE users SET disabled_at='now' WHERE id='shopper'").run();
   assert.equal(body(await call('shopper', 'list_preferences')).error.code, 'FORBIDDEN');
   await assert.rejects(requestSentinel({ op: 'list', principal: c('shopper', 'owner') }), { code: 'FORBIDDEN' });
@@ -235,6 +245,10 @@ test('signed-in MCP relay routes central preferences and the legacy store catalo
     throw error;
   } });
   const degradedTools = (await degraded({ op: 'list', principal: c('limited', 'shopper') })).tools;
+  await assert.rejects(degraded({ op: 'call', principal: c('limited', 'shopper'), params: { name: add, arguments: args } }),
+    { code: 'PEER_UNAVAILABLE' });
+  assert.equal(latest().outcome, 'rejected');
+  assert.equal(JSON.parse(latest().details).delivery, 'rpc_error');
   assert.ok(degradedTools.some(t => t.name === 'price_history'));
   assert.ok(degradedTools.every(t => !t.name.startsWith('rami_')));
   assert.equal(body(await degraded({ op: 'call', principal: c('limited', 'shopper'), params: { name: 'server_info' } })).stores[rami].connected, false);

@@ -224,9 +224,11 @@ test('one Pi peer routes two Rami accounts through Sentinel and restores both te
   expectError(await call('second', add, basket(A)), 'FORBIDDEN', A);
   assert.equal(events.length, beforePlain);
 
-  assert.deepEqual(parsed(await choice('first', A)), { store: rami, storeAccountId: A, state: 'ready' });
+  assert.deepEqual(parsed(await choice('first', A)), { store: rami, storeAccountId: A, state: 'ready',
+    selection: 'explicit', loginSaved: null, liveCheck: 'unchecked', access: 'unknown', nextAction: 'check_status' });
   await verifyView('first', A, initial.A);
-  assert.deepEqual(parsed(await choice('first', B)), { store: rami, storeAccountId: B, state: 'ready' });
+  assert.deepEqual(parsed(await choice('first', B)), { store: rami, storeAccountId: B, state: 'ready',
+    selection: 'explicit', loginSaved: null, liveCheck: 'unchecked', access: 'unknown', nextAction: 'check_status' });
   await verifyView('first', B, initial.B);
   assert.equal(parsed(await choice('first', A)).state, 'ready');
   const tools = (await rpc('first', 'tools/list')).tools;

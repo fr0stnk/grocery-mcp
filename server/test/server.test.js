@@ -96,8 +96,9 @@ test('the grocery server forwards store tools and merges search', async () => {
     assert.ok(names.includes(n), `${n} missing from ${names.join(', ')}`);
   }
   const instructions = client.getInstructions();
-  assert.match(instructions, /fake shufersal instructions/);
-  assert.match(instructions, /fake rami-levy instructions/);
+  assert.match(instructions, /Shufersal and Rami Levy/);
+  assert.doesNotMatch(instructions, /fake (?:shufersal|rami-levy) instructions/);
+  assert.match(instructions, /Answer in the user's language/);
 
   const cart = await client.callTool({ name: 'rami_levy_view_cart', arguments: {} });
   assert.equal(JSON.parse(cart.content[0].text).tool, 'rami_levy_view_cart');
