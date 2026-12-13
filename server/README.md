@@ -162,15 +162,18 @@ This tool adds several products to **one** store's real cart in a single call, u
 | `dry_run` | Preview only; the cart is not changed |
 | `idempotency_key` | Optional opaque key, 1–128 characters, for Rami Levy additions. Reuse it for the same logical request. |
 
-- **The server checks every product before anything is added, and a dry run uses exactly the same checks.** Each product is looked up in fresh search results (up to 15 minutes old), or else with a live search by its code. Rejected items get a stable code:
+- **A dry run checks the catalog and quantity rules without changing the cart.** A real write also checks the store's response. Rejected items get a stable code.
   - `PRODUCT_NOT_FOUND` for an unknown product,
   - `OUT_OF_STOCK`, including Rami Levy items not sold at the branch,
   - `ALREADY_IN_CART` for a Shufersal product sold by weight already in the cart, whose weight is changed in Shufersal's app. Units and packs already in the cart are raised by the requested amount instead,
   - `UNSUPPORTED_PRODUCT_ID` for anything that is not a Shufersal code; variant codes such as `P_7296073409441_42` are accepted,
   - `INVALID_QUANTITY` for a fractional quantity of an item sold by unit or pack, or a Shufersal weight that is not in 0.5 kg steps. Products sold by weight take their quantity in kilograms in both stores,
   - `PRODUCT_NOT_VERIFIED` for a Rami Levy product that cannot be found again. A product outside the 15-minute search cache is re-checked live: by the barcode it had when this server last saw it (from the price history, up to two days back), otherwise by that name or the given `name`. Rami Levy's catalog cannot be searched by product id, and a caller's name and price are never trusted on their own.
-- Each result line has a `status`. Shufersal returns `added`, `would-add` or `rejected`. A real Rami Levy request can also return `unverified`. The summary counts `requested`, `accepted`, `rejected` and `added`.
-- **Shufersal:** only the checked items go to the adapter's bulk `add_to_cart`, in one call. The adapter's per-line outcome is reported back. The adapter leaves a product that is already in the cart unchanged, so the server then raises it with `set_quantity` to the existing quantity plus the requested one, and confirms the new quantity in the returned cart (`cartQuantity`). A total above Shufersal's 30-unit limit is rejected as `INVALID_QUANTITY` and nothing is changed.
+- Results follow the original input order. Each line has a `status` of `would-add` (preview only), `added`, `rejected` or `unverified`. For real writes, `accepted` and `added` count confirmed input lines. Unresolved lines count toward `unverified` and keep `complete` false.
+- **Shufersal** groups valid lines by product code before calling `add_to_cart`. Previews and writes reject the entire group as `INVALID_QUANTITY` if it exceeds 30 units or packs, or 100 kg. A real write checks the store's returned quantity for the product and selling method. Each original line keeps its requested quantity and can report the same final `cartQuantity`.
+  - For units and packs already in the cart, the server uses `set_quantity` once per code. Starting with 5 and adding 2 and 3 gives one target of 10. A target above 30 is rejected before that call. Previews cannot check the starting quantity.
+  - An interrupted, ambiguous or mismatched result gives `unverified` with `CART_UNVERIFIED` and `safeToRetry: false`. The server stops further quantity updates. Check the cart in Shufersal before making another change. Never automatically resend an unverified addition.
+  - Concurrent `add_basket_to_cart` writes sharing the same Shufersal adapter instance in one process receive `CART_SYNC_IN_PROGRESS` while a change is running. The competing write is not sent. This guard does not cover separate processes, direct store tools or changes made in the retailer's app.
 - **Rami Levy:** the server supplies product names and prices. `listedAtBranch` reports catalog assortment. A listed offer still has `inStock: null` when shelf stock is unknown; it can be used for estimated prices. Differences from the request price are reported as `priceChanged`. An old catalog result returned as stale on lookup cannot authorize a write. Weighed quantities use kilograms with at most two decimal places. The adapter sends the whole cart in a single sync. A line listed in the sync response can carry `writeReportedAccepted: true` while its checkout state remains unverified.
 - Nothing is ordered or paid. Checkout happens in the store's app or site.
 
@@ -659,6 +662,7 @@ The tests use stand-in adapters from `test/fixtures/`, so they need no credentia
 | `src/accounts.js` | `account_status`, Rami Levy token expiry and remembered login failures |
 | `src/bridge.js` | stdio-to-HTTP relay for clients such as Claude Desktop |
 | `src/order.js` | `add_basket_to_cart`: one bulk add per store |
+| `src/shufersal-cart.js` | Groups repeated Shufersal additions and verifies returned cart quantities |
 | `src/preferences.js` | Household preference store and its three tools |
 | `src/web/` | The account page: profile, address and store logins, with its listener guard, CSRF and page markup |
 | `src/shufersal-session.js` | Reads and writes the Shufersal adapter's cookie jar for the session vault |
