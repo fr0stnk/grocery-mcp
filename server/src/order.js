@@ -192,7 +192,7 @@ function summary(store, dryRun, results) {
   };
 }
 
-export async function addBasketToCart(stores, args = {}, { cache = searchCache, history = null, callRamiCart } = {}) {
+export async function addBasketToCart(stores, args = {}, { cache = searchCache, history = null, callRamiCart, approvedAdapter } = {}) {
   const items = parseCartRequest(args);
   const store = stores.find((s) => s.id === args.store);
   if (!store) throw new StoreError(`${args.store} is not configured on this server`, 'STORE_UNAVAILABLE');
@@ -214,8 +214,9 @@ export async function addBasketToCart(stores, args = {}, { cache = searchCache, 
   }
 
   if (store.id === 'shufersal') {
+    const adapter = approvedAdapter ? approvedAdapter(checked) : store;
     // The adapter adds the whole checked list in one request.
-    const result = await store.callTool('add_to_cart', {
+    const result = await adapter.callTool('add_to_cart', {
       items: valid.map((c) => (c.sellingMethod === 'BY_WEIGHT' ? { code: c.productId.toUpperCase(), weight_kg: c.quantity } : { code: c.productId.toUpperCase(), quantity: c.quantity })),
       dry_run: false,
     });
@@ -231,7 +232,7 @@ export async function addBasketToCart(stores, args = {}, { cache = searchCache, 
       const line = lines.find((l) => String(l.code ?? l.input ?? '').toUpperCase() === c.productId.toUpperCase());
       // The adapter leaves a product already in the cart untouched; this tool adds to it (units and packs: Shufersal changes weights in its app).
       if (line?.status === 'already-in-cart' && c.sellingMethod === 'BY_WEIGHT') out.push({ ...describe(c, 'rejected'), code: 'ALREADY_IN_CART', message: `${c.name} is already in the cart; change its weight in the Shufersal app`, cartQuantity: line.cartQuantity });
-      else if (line?.status === 'already-in-cart') out.push(await topUpShufersal(store, c, Number(line.cartQuantity), describe));
+      else if (line?.status === 'already-in-cart') out.push(await topUpShufersal(adapter, c, Number(line.cartQuantity), describe));
       else if (!line || /^(added|would-add)$/.test(line.status ?? 'added')) out.push({ ...describe(c, 'added'), ...(line?.cartQuantity != null ? { cartQuantity: line.cartQuantity } : {}) });
       else out.push({ ...describe(c, 'rejected'), code: 'STORE_REJECTED', message: line.status });
     }

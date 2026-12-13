@@ -245,7 +245,11 @@ Enable `GROCERY_CART_CHANGES_V1=1` only with [store account selection](#store-ac
 | `partial` | The observed cart differs from the expected result. Review the observed quantities before any new action. |
 | `verified` | The write response and a separate full cart read agree with the expected result. This is the only state with `complete: true`. |
 
-Automatic changes require a compatible adapter connection, current access, fixed unit prices, positive stock evidence and an unambiguous cart of unit products. Weight estimates, unconfirmed discounts, inconsistent counts, expired plans and changes in the observed cart or offer prevent automatic application. V1 checks again before writing and verifies quantities and line totals afterwards. The retailer has no conditional write. Prices and the cart can still change after the final check. The per-account lock coordinates v1 writers sharing the same local journal. Direct retailer edits and the original tools are outside that lock. No call places an order or takes payment.
+Automatic changes require a compatible adapter connection, current access, fixed unit prices, positive stock evidence and an unambiguous cart of unit products. Weight estimates, unconfirmed discounts, inconsistent counts, expired plans and changes in the observed cart or offer prevent automatic application. The executor checks the entire approved group and current cart again before sending. An incompatible executor cannot apply v1 approvals through the original tools.
+
+When increasing an existing line, the reported starting quantity, a fresh cart read and the target must all agree with the preview. For example, approval to add two units to one permits setting three. If the store now reports four, the server skips that increase. A lost response can leave the result unknown even if a later read shows the original quantity. Check the retailer cart manually before requesting a new plan.
+
+V1 verifies quantities and line totals after the change. The retailer has no conditional write. Prices and the cart can still change after the final check. The per-account lock coordinates v1 writers sharing the same local journal. Direct retailer edits and the original tools are outside that lock. No call places an order or takes payment.
 
 The versioned SQLite journal lives in a private `.cart-changes-v1` directory appended to the database filename. Move, back up and restore it together with that database while writers are stopped. Keep its directory private and retain the current journal after writes. Restoring an earlier journal can lose a reservation. The journal stores scoped identifiers and hashed retry keys. It drops preview contents at reservation, keeps terminal states and requested-line quantity evidence for replay, and removes unused references more than a day past expiry when another plan or preview is saved. An interrupted reservation becomes `unknown` when checked after restart.
 
@@ -654,7 +658,7 @@ The tests use stand-in adapters from `test/fixtures/`, so they need no credentia
 | `src/http.js` | Stateless Streamable HTTP listener with health check, body limit, Host check and optional sign-in |
 | `src/auth.js` | Sign-in for the public listener: protected-resource metadata, the 401 challenge and JWT access-token checks |
 | `src/config.js` | Store definitions and adapter entry points |
-| `src/cart-changes.js`, `src/cart-change-checks.js`, `src/cart-change-scope.js`, `src/db/cart-changes.js` | V1 tool contracts, price and cart checks, adapter context and durable reservations |
+| `src/cart-changes.js`, `src/cart-change-checks.js`, `src/cart-change-scope.js`, `src/approved-cart.js`, `src/db/cart-changes.js` | V1 tool contracts, price and cart checks, adapter context, guarded execution and durable reservations |
 | `src/stores.js` | `StoreClient`: one adapter process, with startup, restart and stderr capture |
 | `src/search.js` | `search_all_stores`, per-store cached search and barcode grouping |
 | `src/basket.js` | `compare_basket`: match selection, promotion pricing and totals |

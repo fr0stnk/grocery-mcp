@@ -1,11 +1,10 @@
-import { cartSnapshot, checkBasket, classifyChange, exactPrice, project, quote, shufersalCode } from './cart-change-checks.js';
+import { cartSnapshot, checkBasket, classifyChange, exactPrice, PLAN_LIFETIME, project, quote, shufersalCode } from './cart-change-checks.js';
 import { KEY_SCHEMA, requestKey } from './cart-args.js';
 import { cartErrorResult } from './db/cart-syncs.js';
 import { parseCartRequest } from './order.js';
 import { cartJson } from './rami-cart.js';
 import { isRecord, routeError, validAccountId, validStoreId } from './store-routing-contract.js';
 
-const ttl = 5 * 60_000;
 const reference = { type: 'string', pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$' };
 const item = { type: 'object', required: ['productId', 'quantity'], additionalProperties: false, properties: {
   productId: { type: 'string', minLength: 1, maxLength: 64 },
@@ -70,7 +69,6 @@ function validate(name, args) {
   }
 }
 
-const basketArgs = (items, dry_run) => ({ store: 'shufersal', dry_run, items: items.map(({ productId, quantity }) => ({ productId, quantity })) });
 const body = response => response?.isError ? null : cartJson(response);
 const stopped = reason => ({ state: 'not_sent', reason });
 const expired = 'PLAN_EXPIRED';
@@ -81,7 +79,8 @@ async function inspect(port, payload) {
   const { items, generation, lookupScope } = payload;
   const entry = await port.describe();
   if (!supports(entry) || !matches(entry, payload)) return stopped('STORE_UNAVAILABLE');
-  const dry = body(await port.call('add_basket_to_cart', basketArgs(items, true)));
+  const dry = body(await port.call('add_basket_to_cart', { store: 'shufersal', dry_run: true,
+    items: items.map(({ productId, quantity }) => ({ productId, quantity })) }));
   if (!checkBasket(dry, items, true)) return stopped('OFFER_CHANGED');
   for (const line of items) {
     const products = body(await port.call('shufersal_search_products', { query: line.productId.split('_')[1], limit: 20 }));
@@ -106,12 +105,13 @@ async function execute(port, row, now) {
     if (now() >= row.expires) return stopped(expired);
     port.verify(true);
     sent = true;
-    const response = body(await port.call('add_basket_to_cart', basketArgs(fresh.items, false)));
-    if (!response) return { state: 'unknown', reason: 'OUTCOME_UNKNOWN' };
+    const { outcome } = await port.apply(fresh, row.expires);
+    if (outcome === 'not_sent') return stopped('APPROVAL_OUTDATED');
+    if (!['acknowledged', 'rejected', 'unverified'].includes(outcome)) return { state: 'unknown', reason: 'OUTCOME_UNKNOWN' };
     try {
       const after = cartSnapshot(body(await port.call('shufersal_view_cart', {})));
       const final = await port.describe();
-      return classifyChange(response, final.error || !matches(final, fresh) ? null : after, fresh);
+      return classifyChange(outcome, final.error || !matches(final, fresh) ? null : after, fresh);
     } catch {
       return { state: 'unverified', reason: 'CART_NOT_CONFIRMED' };
     }
@@ -130,7 +130,7 @@ function present(row, store, now, details = false) {
     ...(row.lines && { lines: JSON.parse(row.lines) }),
     ...(details && items && { items, subtotalAgorot, currency: 'ILS' }),
     ...(reason && { reason }), ...(active && row.kind === 'preview' && { canApply: !reason }),
-    ...(reason && { nextAction: ['CART_CHANGED', 'CART_CONNECTION_CHANGED', 'OFFER_CHANGED', expired].includes(reason) ? 'replan' : 'check_in_store' }),
+    ...(reason && { nextAction: ['CART_CHANGED', 'CART_CONNECTION_CHANGED', 'OFFER_CHANGED', 'APPROVAL_OUTDATED', expired].includes(reason) ? 'replan' : 'check_in_store' }),
   };
 }
 
@@ -155,7 +155,7 @@ export async function runCartChange({ name, args, principal, journal, access, no
     } catch { priced = { reason: 'CATALOG_UNAVAILABLE' }; }
     const fresh = port.verify();
     const reason = priced.reason ?? (store !== 'shufersal' ? 'NO_INDEPENDENT_CART_READ' : !fresh.write ? 'READ_ONLY' : null);
-    row = scoped.save('plan', priced, now() + ttl, now(), reason);
+    row = scoped.save('plan', priced, now() + PLAN_LIFETIME, now(), reason);
   } else if (name === preview.name) {
     const source = scoped.find(args.plan_id, 'plan');
     let payload = source.payload;

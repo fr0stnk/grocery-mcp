@@ -9,6 +9,7 @@ import { DbPreferenceStore } from './db/preferences.js';
 import { createStoreSelections } from './db/store-access.js';
 import { PRICE_HISTORY_TOOL } from './history.js';
 import { cartChangeTools, isCartChange, runCartChange } from './cart-changes.js';
+import { APPROVED_CART_OPERATION } from './cart-change-checks.js';
 import { StoreError } from './normalize.js';
 import { ADD_BASKET_TOOL } from './order.js';
 import { cartJson } from './rami-cart.js';
@@ -319,9 +320,22 @@ export function createSentinelStoreRouter({ db, history, requestPi, accountOrigi
       }),
       async call(name, args) {
         const write = name === ADD_BASKET_TOOL.name;
-        if (!generation || (!write && !routedRead(account.store, name))) throw routeError('FORBIDDEN');
+        if (!generation || (write ? args.dry_run !== true : !routedRead(account.store, name))) throw routeError('FORBIDDEN');
         const response = await forward(principal, account, [], { name, arguments: args, cartGeneration: generation }, id, write);
         verify(write);
+        return response;
+      },
+      async apply({ baseline, expected, items, subtotalAgorot }, expires) {
+        const fresh = verify(true);
+        if (!generation || fresh.store !== 'shufersal') throw routeError('FORBIDDEN');
+        // An older router must reject the operation before it can dispatch a write.
+        const response = await send(APPROVED_CART_OPERATION, {
+          principal, bindings: [fresh], accountId: id, expectedAccountId: id,
+          params: { name: ADD_BASKET_TOOL.name, cartGeneration: generation,
+            arguments: { store: 'shufersal', dry_run: false, items },
+            approval: { baseline, expected, expires, subtotalAgorot } },
+        }, id, { unavailable: 'CART_SYNC_UNCONFIRMED' });
+        verify(true);
         return response;
       },
     };

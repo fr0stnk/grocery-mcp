@@ -1,10 +1,12 @@
 import { createHash } from 'node:crypto';
 
+export const APPROVED_CART_OPERATION = 'apply_cart_change_v1';
+export const PLAN_LIFETIME = 5 * 60_000;
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const byCode = (a, b) => a.productId.localeCompare(b.productId);
 export const shufersalCode = /^P_\d{1,20}(?:_\d{1,20})?$/;
 const units = n => Number.isInteger(n) && n >= 1 && n <= 30;
-const cents = n => typeof n === 'number' && n > 0 && n <= 1e6 && Math.round(n * 100) / 100 === n ? Math.round(n * 100) : null;
+export const cents = n => typeof n === 'number' && n > 0 && n <= 1e6 && Math.round(n * 100) / 100 === n ? Math.round(n * 100) : null;
 const estimated = offer => offer.priceEstimated || offer.soldByWeight || offer.packs || offer.packWeightKg || offer.clubOffer ||
   offer.promotion || offer.promotions?.length || offer.discount || offer.priceChanged || offer.excluded || offer.unrequested ||
   offer.lacks || offer.fit === 'unverified' || offer.matchedBy === 'name';
@@ -32,8 +34,8 @@ export function quote(value, store, items, now) {
 // Multi-buy text, unit-price suffixes and estimates are deliberately excluded.
 export function exactPrice(products, item) {
   if (!Array.isArray(products)) return false;
-  const matches = products.filter(row => row?.code === item.productId);
-  if (matches.length !== 1) return false;
+  const matches = products.filter(row => typeof row?.code === 'string' && row.code.toUpperCase() === item.productId);
+  if (matches.length !== 1 || matches[0].code !== item.productId) return false;
   const row = matches[0];
   if (row.sellingMethod !== 'BY_UNIT' || row.inStock !== true || row.stale || estimated(row)) return false;
   const match = typeof row.price === 'string' && /^(\d{1,6}(?:\.\d{1,2})?)\s*₪$/.exec(row.price.trim());
@@ -83,17 +85,13 @@ export function project(snapshot, items) {
   return { items: lines, baseline: snapshot.hash, expected: snapshot.fingerprint(after) };
 }
 
-export function classifyChange(response, after, preview) {
+export function classifyChange(outcome, after, preview) {
   if (!after) return { state: 'unverified', reason: 'CART_NOT_CONFIRMED' };
   const { items, baseline, expected } = preview;
   const lines = items.map(({ productId, before, target }, index) =>
     ({ index, before, target, observed: after.map.get(productId)?.quantity ?? 0 }));
-  if (after.hash === expected && checkBasket(response, items, false)) return { state: 'verified', lines };
-  if (after.hash === baseline && response?.store === 'shufersal' && response.dryRun === false && response.complete === false &&
-    response.rejected === items.length && response.added === 0 && Array.isArray(response.results) &&
-    response.results.length === items.length && items.every((item, i) =>
-      response.results[i]?.productId === item.productId && response.results[i].quantity === item.quantity &&
-      response.results[i].status === 'rejected')) return { state: 'rejected', reason: 'STORE_REJECTED', lines };
+  if (after.hash === expected && outcome === 'acknowledged') return { state: 'verified', lines };
+  if (after.hash === baseline && outcome === 'rejected') return { state: 'rejected', reason: 'STORE_REJECTED', lines };
   if (after.hash !== expected && after.hash !== baseline) return { state: 'partial', reason: 'CART_MISMATCH', lines };
   return { state: 'unverified', reason: 'CART_NOT_CONFIRMED', lines };
 }

@@ -345,3 +345,129 @@ test('v1 needs a current internal generation at the exact adapter dispatch and a
     searchCache.clear();
   }
 });
+
+test('a legacy executor cannot accept the final v1 dispatch as an ordinary write', async t => {
+  const f = await fixture(t);
+  const { args } = await f.prepare();
+  let deliveries = 0;
+  f.state.beforeRequest = request => {
+    if (request.params?.arguments?.dry_run !== false) return;
+    deliveries++;
+    if (request.op !== 'call') throw Object.assign(new Error(privateText), { code: 'INVALID_ARGUMENT' });
+  };
+  const outcome = await f.call(names[2], args);
+  assert.equal(outcome.complete, false);
+  assert.deepEqual(await f.call(names[2], args), outcome);
+  assert.equal(deliveries, 1);
+  assert.equal(f.state.writes, 0);
+});
+
+test('the executor rejects downgraded, redirected, malformed and expired approvals before dispatch', async t => {
+  const f = await fixture(t);
+  for (const tamper of [
+    request => { request.op = 'call'; },
+    request => { request.params.name = 'shufersal_add_to_cart'; },
+    request => { request.extra = 'unchecked'; },
+    request => { request.bindings[0].write = false; },
+    request => { delete request.params.cartGeneration; },
+    request => { request.params.approval.expires = Date.now() - 1; },
+    request => { request.params.approval.subtotalAgorot++; },
+    request => { request.params.arguments.items[0].target++; },
+    request => { request.params.arguments.items.push({ ...request.params.arguments.items[0] }); },
+    request => { request.params.approval.baseline = '0'.repeat(64); },
+  ]) {
+    const { args } = await f.prepare();
+    let attempts = 0;
+    f.state.beforeRequest = request => {
+      if (request.op === 'apply_cart_change_v1') {
+        attempts++;
+        tamper(request);
+      }
+    };
+    const outcome = await f.call(names[2], { ...args, idempotency_key: args.preview_id });
+    assert.equal(attempts, 1);
+    assert.equal(outcome.complete, false);
+    assert.equal(f.state.writes, 0);
+  }
+});
+
+test('a last-moment catalog change or ambiguous lookup blocks the whole approved group', async t => {
+  const f = await fixture(t);
+  const store = f.stores[shuf];
+  const variant = 'P_8765432_01';
+  const code = query => query === '8765432' ? variant : sku;
+  const items = [base, { productId: variant, quantity: 1 }];
+  let changed = null;
+  store.search.run = async ({ query }) => {
+    const row = { store: shuf, productId: code(query), name: 'חלב', inStock: true, price: 6.5,
+      sellingMethod: 'BY_UNIT', priceBasis: 'unit' };
+    return row.productId === variant && changed ? changed(row) : [row];
+  };
+  const original = store.callTool.bind(store);
+  store.callTool = (name, args) => name === 'search_products'
+    ? respond([{ code: code(args.query), price: '6.50 ₪', sellingMethod: 'BY_UNIT', inStock: true }])
+    : original(name, args);
+  for (const alter of [
+    row => [{ ...row, price: 10 }], row => [{ ...row, sellingMethod: 'BY_WEIGHT', priceBasis: 'kg' }],
+    row => [{ ...row, inStock: false }], row => [{ ...row, inStock: null }], row => [{ ...row, priceEstimated: true }],
+    row => [{ ...row, productId: 'P_8765432_02' }], row => [row, row], () => [],
+  ]) {
+    changed = null;
+    searchCache.clear();
+    const plan = await f.call(names[0], { store: shuf, items });
+    const preview = await f.call(names[1], { plan_id: plan.plan_id });
+    assert.equal(preview.canApply, true, JSON.stringify(preview));
+    f.state.beforeRequest = request => {
+      if (request.op === 'apply_cart_change_v1') {
+        changed = alter;
+        searchCache.clear();
+      }
+    };
+    const result = await f.call(names[2], { preview_id: preview.preview_id, confirm: true, idempotency_key: preview.preview_id });
+    assert.equal(result.state, 'not_sent');
+    assert.equal(f.state.writes, 0);
+  }
+});
+
+test('quantity changes require the approved baseline, store reply and target, with no inferred refusal on a lost reply', async t => {
+  for (const mode of ['removed', 'already-four', 'changed-again', 'lost', 'confirmed']) {
+    const f = await fixture(t);
+    const row = quantity => ({ code: sku, quantity, sellingMethod: 'BY_UNIT', lineTotal: 6.5 * quantity });
+    f.state.cart = [row(1)];
+    const targets = [];
+    let additions = 0;
+    const shop = f.stores[shuf];
+    const original = shop.callTool.bind(shop);
+    shop.callTool = async (name, args) => {
+      if (name === 'add_to_cart') {
+        additions++;
+        if (mode === 'changed-again') f.state.cart = [row(4)];
+        return respond({ dryRun: false, counts: { complete: true, added: 0, alreadyInCart: 1 },
+          lines: [{ line: 1, input: sku, code: sku, status: 'already-in-cart', cartQuantity: mode === 'already-four' ? 4 : 1 }] });
+      }
+      if (name === 'set_quantity') {
+        targets.push(args.quantity);
+        if (mode === 'lost') throw new Error(privateText);
+        f.state.cart = [row(args.quantity)];
+        return respond({ products: f.state.cart, productCount: 1, savings: 0, deliveryWindow: null });
+      }
+      return original(name, args);
+    };
+    const { args, preview } = await f.prepare();
+    assert.equal(preview.items[0].target, 3);
+    f.state.beforeRequest = request => {
+      if (mode === 'removed' && request.op === 'apply_cart_change_v1') f.state.cart = [];
+    };
+    const outcome = await f.call(names[2], args);
+    f.close();
+    const restarted = f.connection();
+    assert.deepEqual(await restarted.call(names[2], args), outcome);
+    assert.equal(outcome.complete, mode === 'confirmed', mode);
+    assert.notEqual(outcome.state, 'rejected');
+    if (mode === 'lost') assert.equal(outcome.state, 'unknown');
+    if (mode === 'removed') assert.equal(outcome.state, 'not_sent');
+    assert.equal(additions, mode === 'removed' ? 0 : 1);
+    assert.deepEqual(targets, ['lost', 'confirmed'].includes(mode) ? [3] : []);
+    searchCache.clear();
+  }
+});
