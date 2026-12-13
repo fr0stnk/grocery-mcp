@@ -6,6 +6,7 @@ import { auditCall } from './tool-outcomes.js';
 import { AccountMonitor, ACCOUNT_TOOL } from './accounts.js';
 import { buildInstructions, createGroceryServer, forwardedTools } from './app.js';
 import { BASKET_TOOL } from './basket.js';
+import { catalogLookup, LOOKUP_VERSION, lookupScope, peerCacheKey, remoteSearch } from './catalog-lookup.js';
 import { MAX_QUERY } from './catalog-rpc.js';
 import { STORE_DEFS } from './config.js';
 import { cartErrorResult } from './db/cart-syncs.js';
@@ -15,7 +16,6 @@ import { DbPreferenceStore } from './db/preferences.js';
 import { PRICE_HISTORY_TOOL } from './history.js';
 import { StoreError } from './normalize.js';
 import { ADD_BASKET_TOOL } from './order.js';
-import { searchStore } from './search.js';
 import { createSentinelStoreRouter } from './sentinel-store-routing.js';
 import { FULL_VERSION } from './version.js';
 
@@ -69,7 +69,7 @@ export function createPiPeerDispatcher({ db, stores, members, cartJournal, cartE
     for (const s of stores) {
       const a = ownScope.find(a => a.store === s.id && a.id === s.storeAccountId);
       const projected = request.scope.find(p => p?.id === a?.id && p?.store === s.id);
-      if (a && projected) grants.set(s.id, { ...a, write: !readOnly && a.write && projected.write === true });
+      if (a && projected) grants.set(s.id, { ...a, write: !readOnly && a.write && projected.write === true, lookupScope: lookupScope(s) });
     }
     const allowed = stores.filter(s => grants.has(s.id));
     const tools = [];
@@ -91,7 +91,7 @@ export function createPiPeerDispatcher({ db, stores, members, cartJournal, cartE
       if (!s) throw denied();
       if (request.op === 'delivery') return delivery(s.id);
       if (typeof request.query !== 'string' || !request.query.trim() || request.query.length > MAX_QUERY) throw invalid();
-      return (await searchStore(s, request.query)).value;
+      return catalogLookup(s, request);
     }
     if (request.op !== 'call') throw invalid();
     const params = requestParams(request);
@@ -117,10 +117,11 @@ function rejectStores(params, scope) {
   if (wanted.some(id => !scope.some(a => a.store === id))) throw denied();
 }
 
-function catalogStores(scope, send, connected) {
-  return scope.map(({ id, store }) => ({
-    id: store, label: STORE_DEFS[store].label, cacheKey: 'peer:' + id, client: connected, tools: [],
-    search: { maxLimit: 20, run: ({ query }) => send('lookup', { store, query }) },
+function catalogStores(scope, send, connected, verifySearch) {
+  return scope.map(({ id, store, lookupScope }) => ({
+    id: store, label: STORE_DEFS[store].label, cacheKey: peerCacheKey({ id, store, lookupScope }), client: connected, tools: [],
+    verifySearch,
+    search: remoteSearch(query => send('lookup', { store, query, lookupVersion: LOOKUP_VERSION, lookupScope })),
     callTool: (name, args) => {
       const prefix = STORE_DEFS[store].toolPrefix;
       return send('call', { params: { name: name.startsWith(prefix) ? name : prefix + name, arguments: args } });
@@ -155,6 +156,13 @@ export function createSentinelPeerDispatcher({ db, history, requestPi, accountRo
       }
     }
     const { tools, scope } = descriptor;
+    // A grant may have changed while a descriptor or a catalog result was in flight.
+    const verifyScope = () => {
+      actor(db, principal);
+      const grants = scopeFor(db, principal);
+      if (scope.some(entry => !grants.some(a => a.id === entry.id && a.store === entry.store && (!entry.write || a.write)))) throw denied();
+    };
+    if (!direct) verifyScope();
     const scopedSend = accountPort(requestPi, principal, scope);
 
     if (direct) {
@@ -164,10 +172,7 @@ export function createSentinelPeerDispatcher({ db, history, requestPi, accountRo
         ...entry, userId: principal.userId, storeAccountId: account?.id,
       }), () => {
         if (listingError) throw listingError;
-        // The user or the grants may have changed while awaiting the remote list.
-        actor(db, principal);
-        const grants = scopeFor(db, principal);
-        if (scope.some(entry => !grants.some(a => a.id === entry.id && a.store === entry.store && (!entry.write || a.write)))) throw denied();
+        verifyScope();
         if (!tools.some(tool => tool.name === params.name)) throw denied();
         return scopedSend('call', { params });
       }, () => Boolean(listingError));
@@ -181,7 +186,7 @@ export function createSentinelPeerDispatcher({ db, history, requestPi, accountRo
         return (await history.rows(query)).filter(row => allowedStores.has(row.store));
       },
     };
-    const server = createGroceryServer(catalogStores(scope, scopedSend, online), {
+    const server = createGroceryServer(catalogStores(scope, scopedSend, online, verifyScope), {
       readOnly: isReadOnly(principal),
       userId: principal.userId,
       preferences: new DbPreferenceStore(db, principal.userId),
@@ -191,8 +196,9 @@ export function createSentinelPeerDispatcher({ db, history, requestPi, accountRo
         ...entry, userId: principal.userId, storeAccountId: scope.find(a => a.store === store)?.id ?? null,
       }),
     });
-    if (params) return invoke(server, params);
-    const local = await invoke(server);
+    const local = await invoke(server, params);
+    verifyScope();
+    if (params) return local;
     return { tools: [...local.tools.filter(t => localNames.has(t.name) || (online && catalogNames.has(t.name))), ...tools] };
   };
 }

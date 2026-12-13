@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
+import { pathToFileURL } from 'node:url';
 import { recordCartRequestOutcome } from '../mcp-request-log.js';
 import { StoreError } from '../normalize.js';
 import { describeRamiWrite } from '../rami-cart-confirmation.js';
@@ -11,7 +12,8 @@ const now = () => new Date().toISOString();
 export const cartJournalUnavailable = () => new StoreError(
   'The Rami Levy cart journal is unavailable. Try again when it is available.', 'CART_SYNC_UNAVAILABLE', { retryable: true });
 const inProgress = () => new StoreError('A Rami Levy cart change is still running. Retry the same operation with the same key, if supplied.', 'CART_SYNC_IN_PROGRESS', { retryable: true });
-const unknown = () => new StoreError('Rami Levy may have applied this change. Inspect the cart in the store before making a new change. This request will not be sent again with the same key.', 'CART_SYNC_UNKNOWN');
+const unknown = () => new StoreError('Rami Levy may have applied this change. Check the store cart with the operator before making another change. Repeating this key will not resend the request.', 'CART_SYNC_UNKNOWN');
+const unresolved = () => new StoreError('An earlier Rami Levy change has an unknown outcome. Ask the operator to reconcile this cart. This request was not sent.', 'CART_RECONCILIATION_REQUIRED');
 
 export function cartErrorResult(error) {
   return { isError: true, content: [{ type: 'text', text: JSON.stringify({ error: {
@@ -32,7 +34,7 @@ function requestHash(operation, args) {
   return crypto.createHash('sha256').update(JSON.stringify(stable([operation, args]))).digest('hex');
 }
 
-function acquire(file, accountId) {
+export function acquireCartLock(file, accountId) {
   const digest = crypto.createHash('sha256').update(accountId).digest('hex');
   const dir = `${fs.realpathSync(file)}.cart-locks`;
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -65,6 +67,36 @@ function acquire(file, accountId) {
   }
 }
 
+export function cartContext(db, accountId, cart, identity = null) {
+  const { owner_user_id: owner } = db.prepare("SELECT owner_user_id FROM store_accounts WHERE id=? AND store='rami-levy'").get(accountId);
+  return crypto.createHash('sha256').update(JSON.stringify([accountId, owner, cart.branch, cart.file, identity])).digest('hex');
+}
+
+// The pinned CartStore maintains independent keys in meta across cart resets.
+// Bind a write to this specific mirror before it can leave the process.
+function bindMirror(db, accountId, cart, id) {
+  if (!cart || !fs.existsSync(cart.file)) return;
+  const mirror = new DatabaseSync(`${pathToFileURL(cart.file).href}?mode=rw`);
+  try {
+    if (!mirror.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='meta'").get()) return;
+    mirror.prepare("INSERT INTO meta (key,value) VALUES ('grocery_cart_id',?) ON CONFLICT(key) DO NOTHING").run(crypto.randomUUID());
+    const identity = mirror.prepare("SELECT value FROM meta WHERE key='grocery_cart_id'").get().value;
+    if (!identity) throw cartJournalUnavailable();
+    const updated = db.prepare("UPDATE cart_syncs SET cart_context=? WHERE id=? AND status='in_progress'")
+      .run(cartContext(db, accountId, cart, identity), id);
+    if (updated.changes !== 1) throw cartJournalUnavailable();
+  } finally {
+    mirror.close();
+  }
+}
+
+// Only the holder of this account's lock can distinguish a crashed executor
+// from an active one. The same transaction that marks unknown opens the guard.
+export function recoverInterruptedCart(db, accountId) {
+  db.prepare(`UPDATE cart_syncs SET status = 'unknown', finished_at = ?, error = 'CART_SYNC_UNKNOWN'
+    WHERE store_account_id = ? AND status = 'in_progress'`).run(now(), accountId);
+}
+
 function possiblyApplied(upstream) {
   if (upstream?.ok === true) return false;
   const explicitlyRefused = upstream && ['auth_expired', 'not_found', 'rejected'].includes(upstream.reason) &&
@@ -82,10 +114,11 @@ function unknownResult(operation, args, preparation, sent) {
 }
 
 export function createCartJournal(db, file) {
-  function cached(row, hash, operation, args, started) {
+  function cached(row, hash, operation, args, started, userId) {
     if (!row) return null;
     if (row.request_hash !== hash) throw new StoreError('The idempotency key was already used for a different Rami Levy cart request.', 'IDEMPOTENCY_KEY_CONFLICT');
     if (row.status === 'in_progress') return null;
+    if (row.status === 'unknown' && (row.actor_user_id ?? row.user_id) !== (userId ?? null)) return cartErrorResult(unknown());
     const { response, accepted = [], evidence = {} } = storage(() => JSON.parse(row.result));
     const body = response && storage(() => JSON.parse(response.content[0].text));
     const legacySuccess = !body?.verification && (row.status === 'completed' || row.status === 'partial' || (row.status === 'legacy' && !response?.isError));
@@ -110,30 +143,34 @@ export function createCartJournal(db, file) {
     db.prepare('SELECT * FROM cart_syncs WHERE store_account_id = ? AND idempotency_key = ?').get(accountId, key));
 
   return {
-    async run({ accountId, userId, operation, key, args }, execute) {
+    async run({ accountId, userId, operation, key, args, cart }, execute) {
       const started = performance.now();
       if (!accountId) throw cartJournalUnavailable();
       const hash = key === null ? null : requestHash(operation, args);
-      const replay = cached(find(accountId, key), hash, operation, args, started);
+      const replay = cached(find(accountId, key), hash, operation, args, started, userId);
       if (replay) return replay;
       let release;
       try {
-        release = acquire(file, accountId);
+        release = acquireCartLock(file, accountId);
       } catch (error) {
         if (error.code !== 'CART_SYNC_IN_PROGRESS') throw cartJournalUnavailable();
-        const completed = cached(find(accountId, key), hash, operation, args, started);
+        const completed = cached(find(accountId, key), hash, operation, args, started, userId);
         if (completed) return completed;
         throw error;
       }
       try {
-        const id = crypto.randomUUID();
-        storage(() => db.prepare(`UPDATE cart_syncs SET status = 'unknown', finished_at = ?, error = 'CART_SYNC_UNKNOWN'
-          WHERE store_account_id = ? AND status = 'in_progress'`).run(now(), accountId));
-        const recovered = cached(find(accountId, key), hash, operation, args, started);
+        storage(() => recoverInterruptedCart(db, accountId));
+        const recovered = cached(find(accountId, key), hash, operation, args, started, userId);
         if (recovered) return recovered;
-        storage(() => db.prepare(`INSERT INTO cart_syncs (id, store_account_id, user_id, actor_user_id, at, operation, idempotency_key, request_hash, result, status)
-          VALUES (?, ?, (SELECT id FROM users WHERE id = ?), ?, ?, ?, ?, ?, '{}', 'in_progress')`)
-          .run(id, accountId, userId ?? null, userId ?? null, now(), operation, key, hash));
+        if (storage(() => db.prepare('SELECT 1 FROM cart_reconciliations WHERE store_account_id=? AND resolved_at IS NULL').get(accountId))) {
+          throw unresolved();
+        }
+        const id = crypto.randomUUID();
+        // A crash during preparation can precede CartStore's first open.
+        // Bind the mirror identity when it exists, immediately before sending.
+        storage(() => db.prepare(`INSERT INTO cart_syncs (id, store_account_id, user_id, actor_user_id, at, operation, idempotency_key, request_hash, result, status, cart_context)
+          VALUES (?, ?, (SELECT id FROM users WHERE id = ?), ?, ?, ?, ?, ?, '{}', 'in_progress', ?)`)
+          .run(id, accountId, userId ?? null, userId ?? null, now(), operation, key, hash, cart ? 'preparing:' + cartContext(db, accountId, cart) : null));
 
         let attempted = false;
         let upstream;
@@ -144,6 +181,7 @@ export function createCartJournal(db, file) {
         const accepted = [];
         const rejected = [];
         const observeSync = async (items, send, observation, checked) => {
+          storage(() => bindMirror(db, accountId, cart, id));
           attempted = true;
           sent = new Map(Object.entries(items).map(([id, qty]) => [id, Number(qty)]));
           serialized = new Map(Object.entries(items).map(([id, qty]) => [id, String(qty)]));

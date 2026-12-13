@@ -3,6 +3,7 @@ import { createGroceryToolHandlers, serverInfo } from './app.js';
 import { BASKET_TOOL } from './basket.js';
 import { auditCall } from './tool-outcomes.js';
 import { RAMI_CART_WRITES } from './cart-args.js';
+import { LOOKUP_VERSION, peerCacheKey, remoteSearch } from './catalog-lookup.js';
 import { STORE_DEFS } from './config.js';
 import { REGISTERED_ROLE } from './db/identities.js';
 import { recordAudit, storeAccountsFor } from './db/people.js';
@@ -205,7 +206,7 @@ export function createSentinelStoreRouter({ db, history, requestPi, accountOrigi
     return bindings.map(account => {
       const row = descriptor.accounts.find(entry => entry?.binding?.id === account.id);
       if (!row || checkBinding(row.binding).revision !== account.revision) throw routeError('ACCOUNT_BINDING_MISMATCH', account.id);
-      return { account, tools: row.tools ?? [], error: row.error, catalog: row.catalog === true };
+      return { account, tools: row.tools ?? [], error: row.error, catalog: row.catalog === true, lookupScope: row.lookupScope };
     });
   }
 
@@ -267,10 +268,12 @@ export function createSentinelStoreRouter({ db, history, requestPi, accountOrigi
       return send('delivery', { principal, bindings: [verifyCurrent(principal, account, legacy)], store, accountId: account.id }, account.id);
     };
     const stores = accounts.map(account => {
-      const { id, store } = account;
+      const { id, store, lookupScope } = account;
       const def = STORE_DEFS[store];
-      return { id: store, label: def.label, cacheKey: 'peer:' + id, client: true, tools: [],
-        search: { maxLimit: 20, run: ({ query }) => send('lookup', { principal, bindings: [verifyCurrent(principal, account, legacy)], store, accountId: id, query }, id) },
+      return { id: store, label: def.label, cacheKey: peerCacheKey(account), historyScope: account.explicit ? account.revision : undefined, client: true, tools: [],
+        verifySearch: () => verifyCurrent(principal, account, legacy),
+        search: remoteSearch(query => send('lookup', { principal, bindings: [verifyCurrent(principal, account, legacy)],
+          store, accountId: id, query, lookupVersion: LOOKUP_VERSION, lookupScope }, id), id),
         callTool: (name, args) => {
           const publicName = name.startsWith(def.toolPrefix) ? name : def.toolPrefix + name;
           if (!routedRead(store, publicName)) throw routeError('FORBIDDEN', id);
@@ -283,7 +286,10 @@ export function createSentinelStoreRouter({ db, history, requestPi, accountOrigi
     return createGroceryToolHandlers(stores, { readOnly: readOnly(principal), preferences: new DbPreferenceStore(db, principal.userId),
       userId: principal.userId, delivery, history: { now: history.now, rows: async query => {
         if (query.store && !allowed.has(query.store)) throw routeError('FORBIDDEN');
-        return (await history.rows(query)).filter(row => allowed.has(row.store));
+        const scopes = new Map([...allowed].map(store => [store, accounts.find(a => a.explicit && a.store === store)?.revision]));
+        const rows = await history.rows(query, scopes);
+        for (const account of accounts) verifyCurrent(principal, account, legacy);
+        return rows.filter(row => allowed.has(row.store));
       } },
     });
   }
@@ -309,8 +315,8 @@ export function createSentinelStoreRouter({ db, history, requestPi, accountOrigi
     if (!checked.every(validStoreId)) throw routeError('INVALID_ARGUMENT');
     if (name === PRICE_HISTORY_TOOL.name && !args.preference) {
       const selected = checked.map(id => current(principal, id)).filter(Boolean);
-      const allowed = new Set((usesLegacy(principal) ? rights(principal).filter(a => a.status !== 'disconnected') : selected).map(a => a.store));
-      return local(principal, [], [], { allowed }).call(params);
+      const allowed = new Set((usesLegacy(principal) ? rights(principal).filter(a => checked.includes(a.store) && a.status !== 'disconnected') : selected).map(a => a.store));
+      return local(principal, selected, [], { allowed }).call(params);
     }
     const catalogRequest = catalogNames.includes(name);
     const failures = new Map();
@@ -371,10 +377,10 @@ export function createSentinelStoreRouter({ db, history, requestPi, accountOrigi
         ...(writes.length ? [basketWriteTool(writes)] : []),
       ] };
     }
-    const ready = descriptor.flatMap(({ account, error, catalog }) => {
+    const ready = descriptor.flatMap(({ account, error, catalog, lookupScope }) => {
       try {
         if (error && !(catalog && catalogRequest)) throw routeError(error, account.id);
-        return [verifyCurrent(principal, account, legacy)];
+        return [{ ...verifyCurrent(principal, account, legacy), lookupScope }];
       } catch (error) {
         keepFailure(account.store, error);
         return [];
@@ -395,6 +401,7 @@ export function createSentinelStoreRouter({ db, history, requestPi, accountOrigi
       }),
     ]);
     const accountStatuses = Object.fromEntries(statuses);
+    for (const account of ready) verifyCurrent(principal, account, legacy);
     const body = cartJson(answer);
     for (const store of missing.keys()) body.stores[store].code = accountStatuses[store].code;
     delete body.accountWarnings;

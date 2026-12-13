@@ -4,6 +4,7 @@ import https from 'node:https';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { LOOKUP_VERSION } from '../src/catalog-lookup.js';
 import { createPiPeerDispatcher, createSentinelPeerDispatcher, createSentinelRelay } from '../src/cutover.js';
 import { createCartJournal } from '../src/db/cart-syncs.js';
 import { openDatabase } from '../src/db/database.js';
@@ -180,6 +181,18 @@ test('signed-in MCP relay routes central preferences and the legacy store catalo
   };
   const call = (who, name, args = {}) => rpc(who, 'tools/call', { name, arguments: args });
   const list = async who => (await rpc(who, 'tools/list')).tools;
+  const lookup = { op: 'lookup', principal: c('limited', 'shopper'), scope: [{ id: scopes[rami], store: rami, write: false }],
+    store: rami, query: '42' };
+  const oldReply = await requestPi(lookup);
+  assert.equal(oldReply[0].price, 6);
+  const versioned = await requestPi({ ...lookup, lookupVersion: LOOKUP_VERSION });
+  assert.deepEqual(versioned.value, oldReply);
+  assert.equal(versioned.cached, true);
+  assert.equal(versioned.stale, false);
+  const fromCache = body(await call('limited', 'search_all_stores', { query: '42', stores: [rami] }));
+  assert.equal(fromCache.stores[rami].fetchedAt, versioned.fetchedAt);
+  assert.equal(fromCache.stores[rami].cached, true);
+  assert.deepEqual(body(await call('limited', 'price_history', { store: rami, productId: '42' })).products, []);
   assert.ok((await list('owner')).some(t => t.name === 'shufersal_add_to_cart'));
   const shopperTools = await list('shopper');
   assert.ok(shopperTools.some(t => t.name === 'save_preference'));

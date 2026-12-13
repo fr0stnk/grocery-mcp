@@ -7,7 +7,7 @@ import { ADD_BASKET_TOOL, addBasketToCart, parseCartRequest } from './order.js';
 import { KEY_SCHEMA, RAMI_ADDS, RAMI_CART_WRITES, normalizeRamiArgs, requestKey } from './cart-args.js';
 import { SENTINEL_ADD_BASKET_TOOL, validateCartRpc } from './cart-rpc.js';
 import { cartErrorResult, cartJournalUnavailable } from './db/cart-syncs.js';
-import { cartJson, executeRamiCart } from './rami-cart.js';
+import { cartJson, executeRamiCart, ramiCartLocation } from './rami-cart.js';
 import { PREFERENCE_TOOLS, runPreferenceTool } from './preferences.js';
 import { PRICE_HISTORY_TOOL, priceHistory } from './history.js';
 import { SEARCH_TOOL, searchAllStores, searchStore } from './search.js';
@@ -53,7 +53,8 @@ export function buildInstructions(stores, options = {}) {
 export const HOST_ONLY_TOOLS = new Set(['login_with_password']);
 const textResult = (body) => ({ content: [{ type: 'text', text: JSON.stringify(body, null, 2) }] });
 const SYNC_NOTE = ' Separate cart verification is required for complete:true. unverified or CART_SYNC_UNKNOWN means the change may have applied. ' +
-  'Reload the retailer checkout to inspect it. Retry only rows marked safeToRetry; reuse the original key and arguments to recover a lost reply.';
+  'Reload the retailer checkout to inspect it. Retry only rows marked safeToRetry. Reuse the original key and arguments to recover a lost reply. ' +
+  'CART_RECONCILIATION_REQUIRED blocks new changes until the operator reconciles this account.';
 const RAMI_WRITE_DESCRIPTION = /Returns cartTotal \(local estimate\)[\s\S]*$/;
 
 export function forwardedTools(stores, { readOnly, catalogOnly, remoteCart }) {
@@ -153,7 +154,7 @@ export function createGroceryToolHandlers(stores, {
 } = {}) {
   const runCart = (store, operation, key, args, run) => {
     if (!cartJournal || !store?.storeAccountId) throw cartJournalUnavailable();
-    return cartJournal.run({ accountId: store.storeAccountId, userId, operation, key, args }, (observeSync) =>
+    return cartJournal.run({ accountId: store.storeAccountId, userId, operation, key, args, cart: ramiCartLocation(store) }, (observeSync) =>
       run((name, input, preparation) => cartExecutor(store, name, input,
         (items, send, observation) => observeSync(items, send, observation, preparation))));
   };
