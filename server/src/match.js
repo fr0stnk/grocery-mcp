@@ -1,3 +1,5 @@
+import { parseCount, parseSize } from './normalize.js';
+
 /**
  * Word-level matching between a shopping query and product names, shared by
  * the search filter and the basket's choice of product.
@@ -256,7 +258,8 @@ export function scoreOf(item, terms, query) {
   const sugarQuery = terms[0]?.forms.includes('סוכר');
   const unrequested = words.filter((w) =>
     (inSet(VARIANT_WORDS, w) || (sugarQuery && inSet(SUGAR_VARIANTS, w))) && !asked.has(w) && !asked.has(bareOf(w)));
-  const asksForPack = queryWords.some((w) => inSet(MULTIPACK_WORDS, w)) || MULTIPACK_RE.test(String(query));
+  const asksForPack = queryWords.some((w) => inSet(MULTIPACK_WORDS, w)) || MULTIPACK_RE.test(String(query)) ||
+    parseCount(query) > 1 || parseSize(query)?.pack > 1;
   if (!asksForPack) {
     const pack = item.packCount > 1
       ? `${item.packCount}×${item.itemSize}`

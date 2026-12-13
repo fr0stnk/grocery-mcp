@@ -20,18 +20,19 @@ const UNITS = [
   ['ליטר', 'L', 1], ['ליט', 'L', 1], ['לי', 'L', 1], ["ל'", 'L', 1], ['ל', 'L', 1],
   ['ק"ג', 'kg', 1], ["ק''ג", 'kg', 1], ['קג', 'kg', 1], ['קילו', 'kg', 1],
   ['גרם', 'kg', 0.001], ["גר'", 'kg', 0.001], ['גר', 'kg', 0.001], ["ג'", 'kg', 0.001], ['ג', 'kg', 0.001],
+  ['ml', 'L', 0.001], ['kg', 'kg', 1], ['gr', 'kg', 0.001], ['g', 'kg', 0.001],
 ];
 const UNIT_BY_TOKEN = new Map(UNITS.map(([token, unit, factor]) => [token, { unit, factor }]));
 const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 // JavaScript's \b does not work with Hebrew letters, so the unit must be
 // followed by the end of the text or by a separator.
-const SIZE_RE = new RegExp(
-  String.raw`(?:(\d+)\s*[*xX×]\s*)?(\d+(?:[.,]\d+)?)\s*(${UNITS.map(([t]) => escape(t)).join('|')})(?=$|[\s,.;:)\-/])`,
-  'u',
-);
+const UNIT_MATCH = UNITS.map(([t]) => escape(t)).join('|');
+const SIZE_RE = new RegExp(String.raw`(?:(\d+)\s*[*xX×]\s*)?(\d+(?:[.,]\d+)?)\s*(${UNIT_MATCH})(?=$|[\s,.;:)\-/])`, 'u');
 
-// "25 שקיקים*2 גרם", and for bags also "100שקיקים 1.6גרם" with no multiplication sign.
-const PACK_OF_RE = /(\d+)\s*(?:(שקיקים|שקיות|מעטפות)\s*[*xX×]?|(יחידות|יח'?)\s*[*xX×])\s*(?=\d)/u;
+// The unit next to the measure identifies the order in "125 גרם × 6" and "6 יחידות 125 גרם".
+const PIECES = "יחידות|יחידה|יחי'?|יח'?";
+const PACK_OF_RE = new RegExp(String.raw`(\d+)\s*(?:(שקיקים|שקיות|מעטפות)|(?:${PIECES}))\s*(?:[*xX×,]|של)?\s*(?=\d+(?:[.,]\d+)?\s*(?:${UNIT_MATCH}))`, 'u');
+const PACK_AFTER_RE = new RegExp(String.raw`(\d+(?:[.,]\d+)?\s*(?:${UNIT_MATCH}))\s*(?:[*xX×]\s*(\d+)(?:\s*(?:${PIECES}))?|,?\s*(\d+)\s*(?:${PIECES}))(?=$|[\s,.;:)\-/])`, 'u');
 // Tea bags in one box are its contents, not a multipack of separate products.
 const BAG_WORDS = /^(?:שקיקים|שקיות|מעטפות)$/u;
 const MAX_BAG_KG = 0.005;
@@ -47,7 +48,7 @@ const PACK_WORDS = [[/שישי(?:י)?(?:ה|ת)/u, 6], [/רביעי(?:י)?(?:ה|�
 export function parseSize(text) {
   if (typeof text !== 'string') return null;
   // "25 שקיקים*2 גרם" is 25 bags of 2 g each, written like "25*2 גרם".
-  const quoted = text.replace(/[״]/g, '"').replace(/[׳]/g, "'");
+  const quoted = text.toLowerCase().replace(/[״]/g, '"').replace(/[׳’]/g, "'");
   const packOf = PACK_OF_RE.exec(quoted);
   const bags = BAG_WORDS.test(packOf?.[2] ?? '');
   // Without a multiplication sign the weight may be each bag's or the whole box's: "100שקיקים 1.6גרם" is
@@ -56,7 +57,8 @@ export function parseSize(text) {
     const rest = parseSize(quoted.slice(packOf.index + packOf[0].length));
     if (rest && rest.unit === 'kg' && rest.amount > MAX_BAG_KG) return { ...rest, bags: true };
   }
-  const normalized = quoted.replace(PACK_OF_RE, '$1*');
+  const normalized = quoted.replace(PACK_OF_RE, '$1*')
+    .replace(PACK_AFTER_RE, (_, measure, count, pieces) => `${count ?? pieces}*${measure}`);
   const m = SIZE_RE.exec(normalized);
   if (!m) return null;
   const value = Number(m[2].replace(',', '.'));
@@ -68,7 +70,7 @@ export function parseSize(text) {
   return { amount, unit, label: `${amount} ${unit}`, ...(count > 1 ? { pack: count, each: `${each} ${unit}`, ...(bags ? { bags: true } : {}) } : {}) };
 }
 
-const COUNT_RE = /(\d+)\s*(?:יחידות|יחי'|יח'|יח|שקיקים|שקיות|מעטפות|גלילים|גליל)(?=$|[\s,.;:)\-/*])/u;
+const COUNT_RE = new RegExp(String.raw`(\d+)\s*(?:${PIECES}|שקיקים|שקיות|מעטפות|גלילים|גליל)(?=$|[\s,.;:)\-/*xX×])`, 'u');
 
 /** Reads a pack count such as "12 יחידות" or "ביצים 12 יח גדול L"; a single unit returns null. */
 export function parseCount(text) {

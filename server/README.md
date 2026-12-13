@@ -105,6 +105,8 @@ Then:
 
 Explicit stockouts never qualify for the basket, a cheaper-store verdict or the nearest alternative. If the matching product is unavailable, its offer can report `inStock: false` and `excluded: "OUT_OF_STOCK"`. A past order's pinned product cannot override an explicit stockout. Offers with unknown stock can contribute to estimates.
 
+An explicit multipack request checks the number of units and the size of each one. For example, `6 יחידות 125 גרם`, `6×125 גרם` and `125 גרם × 6` all request six units of 125 g. The constraints report `count: 6`, `itemSize: "0.125 kg"` and total `size: "0.75 kg"`. One 750 g item and three 250 g items both fail this request. Confirm ambiguous pack descriptions before choosing a product. A number followed by a spaced percent sign such as `5 %` is a percentage.
+
 A fractional quantity means kilograms. The comparison prefers matching products priced per kilogram. A unit or package price with no applicable weight conversion gives `excluded: "INCOMPATIBLE_QUANTITY_BASIS"`. Each store lists excluded lines under `notComparable`. The item is `identical` only when every offer can be priced.
 
 For each store, the basket combines quantities of the same product with matching sale units, price, pack and promotion terms. The cheapest qualifying multi-buy applies to complete bundles. Remaining units cost the regular listed price. Two units for ₪15 plus one at ₪10 cost ₪25, even across several lines. Club and personal offers are excluded. A promotion with an `until` date applies through that day in Israel.
@@ -154,7 +156,8 @@ A past Shufersal order shows a single delivery line and no service fee, so none 
 
 - Shufersal orders are read with its `get_order`, and Rami Levy's with `rami_levy_list_orders` and `rami_levy_view_order`.
 - Each line is searched by barcode when it has one, including the inferred `729000` barcode of Shufersal's 7-digit codes. A store that does not stock that barcode is searched by the product's name, and its offer is marked `matchedBy: "name"`.
-- The order's own store keeps the product that was bought.
+- The order's own store keeps the product that was bought when its code is available. A same-name replacement requires confirmation and stays out of the delivery plan.
+- Each past-order line must include its product code, name and a positive quantity of at most 100 after weight conversion. An invalid line stops the comparison so a partial order cannot appear complete.
 - Shufersal's weighed and packaged lines are in grams in the order history (frozen salmon `1150`), so they are compared in kilograms (`1.15`).
 - The result carries `source` (store, order code, date and the total paid then) and `sourceLine` on each item. A note says that prices are today's, and that the paid total included delivery and the actual weights.
 
@@ -629,6 +632,7 @@ The tests use stand-in adapters from `test/fixtures/`, so they need no credentia
 - `preferences.test.js` and `order.test.js` cover preference storage, validation and resolution into baskets, and both stores' cart paths, including failures, refused products and dry runs.
 - `basket.test.js` covers the cache (TTL, stale fallback, merged loads), the concurrency limiter, match selection, promotion pricing, basket totals and a failing store.
 - `basket-pricing.test.js` checks stock, pack counts, weight validation, promotion expiry, proportional allocation and subset pricing. `delivery-plan.test.js` compares small synthetic baskets against an independent exhaustive search and checks incomplete and limited searches.
+- `basket-constraints.test.js` checks multipack size and count, decimal rounding at half a pack, and the handling of missing product codes and invalid lines in past orders.
 - `matching.test.js` replays live search results from both stores, saved on 2026-11-25 in `fixtures/catalog-2026-11-25.json`, through `compare_basket`. It checks the product-matching cases from the 0.6.1 QA review (GROC-001 to GROC-006): no veal for bananas or glassware for water, strict percentages, no unrequested variants, and no cheapest store or split total for items that are not like for like.
 - `http-server.test.js` and `rami-catalog.test.js` test the HTTP listener and the catalog client in process, including error paths such as challenge pages, HTTP errors, refused connections and timeouts.
 - `server.test.js` starts real child processes. It covers startup failure messages, restart after an adapter exits, partial results when one store fails or hangs, tool forwarding and prefixes, instruction pass-through, and exit when stdin closes.

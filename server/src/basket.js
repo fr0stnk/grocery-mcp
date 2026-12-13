@@ -105,15 +105,19 @@ const SHARED_TOP = 3;
 export function constraintsOf(query) {
   const text = String(query ?? '');
   const size = parseSize(text);
-  // "מידה 4" (diaper size) and "שלב 2" (formula stage) are grades of the product, not counts.
-  const withoutSize = (size ? text.replace(/(\d+(?:[.,]\d+)?)\s*\S+/u, ' ') : text).replace(/(?:מידה|שלב)\s*\d+\+?/gu, ' ');
-  const countMatch = /(?:^|\s)(\d{1,3})(?:\s*(?:יחידות|יח'?))?(?=$|\s)/u.exec(withoutSize);
+  // A separated percent sign, a stage or a measurement does not turn its number into a count.
+  const rest = text.replace(/(?:מידה|שלב)\s*\d+\+?|\d+(?:[.,]\d+)?\s*%/gu, ' ');
+  const stated = parseCount(rest);
+  const bare = !size && /(?:^|\s)(\d{1,3})(?=$|\s)/u.exec(rest);
+  const count = size?.pack ?? stated ?? (bare ? Number(bare[1]) : null);
+  const unclearPack = (size?.pack && stated && stated !== size.pack) || (!size?.pack && /\d\s*[*xX×]\s*\d/u.test(rest));
   const grade = text.split(/\s+/).find((w) => GRADE.test(w));
   const percent = PERCENT.exec(text);
   const stage = STAGE.exec(text);
   return {
     ...(size ? { size } : {}),
-    ...(countMatch && !size ? { count: Number(countMatch[1]) } : {}),
+    ...(count ? { count } : {}),
+    ...(unclearPack ? { unverifiedPack: true } : {}),
     ...(grade ? { grade: grade.toUpperCase() } : {}),
     ...(percent ? { percent: Number(percent[1].replace(',', '.')) } : {}),
     ...(stage ? { stage: `${stage[1]} ${stage[2]}` } : {}),
@@ -134,8 +138,8 @@ const STATED = {
     return values.length ? values : null;
   },
   count: (product) => {
-    const n = product.count ?? parseCount(product.name);
-    return n == null ? null : [n];
+    const counts = [product.count, product.packCount, parseCount(product.name), parseSize(product.name)?.pack].filter((n) => n != null);
+    return counts.length ? [...new Set(counts)] : null;
   },
 };
 // Attributes judged per store: when any candidate states one, a product that
@@ -154,20 +158,27 @@ export function statedIn(list, constraints) {
  * An attribute listed in `strict` that the product does not state is a reason, not unknown.
  */
 export function fitOf(product, constraints, { strict = [] } = {}) {
-  let unknown = false;
+  let unknown = Boolean(constraints.unverifiedPack);
+  if (constraints.count) {
+    const counts = STATED.count(product);
+    if (!counts && strict.includes('count')) return `no count stated, not ${constraints.count} units`;
+    if (!counts) unknown = true;
+    else if (counts.some((n) => n !== constraints.count)) return `${counts.join('/')} units, not ${constraints.count}`;
+  }
   if (constraints.size) {
     const s = sizeOf(product);
     const want = constraints.size;
-    const fits = (x) => x && x.unit === want.unit && close(x.amount, want.amount);
-    // A multipack of the requested size fits; it is marked unrequested when candidates are chosen.
-    if (!s) unknown = true;
-    else if (!fits(s) && !fits(sizeOf({ size: product.itemSize }))) return `size ${s.label}, not ${want.label}`;
-  }
-  if (constraints.count) {
-    const n = product.count ?? parseCount(product.name);
-    if (n == null && strict.includes('count')) return `no count stated, not ${constraints.count} units`;
-    if (n == null) unknown = true;
-    else if (n !== constraints.count) return `${n} units, not ${constraints.count}`;
+    const fits = (x, target = want) => x && x.unit === target.unit && close(x.amount, target.amount);
+    const each = sizeOf({ size: product.itemSize ?? parseSize(product.name)?.each });
+    if (want.pack) {
+      // A single product with the same total weight cannot satisfy an explicit multipack request.
+      const perItem = sizeOf({ size: want.each });
+      if (each && !fits(each, perItem)) return `item size ${each.label}, not ${want.each}`;
+      if (s && !STATED.count(product)) return `no pack of ${want.pack} stated`;
+      if (s && !fits(s) && !(each && fits(s, perItem))) return `size ${s.label}, not ${want.label}`;
+      if (!s && !each) unknown = true;
+    } else if (!s) unknown = true;
+    else if (!fits(s) && !fits(each)) return `size ${s.label}, not ${want.label}`;
   }
   if (constraints.grade) {
     const grades = String(product.name ?? '').split(/[\s,()]+/).filter((w) => GRADE.test(w)).map((w) => w.toUpperCase());
@@ -334,7 +345,9 @@ function unitPriceComparisonOf(selected, offers, quantity, reason, units = quant
 
 /** Whole packs for a weight in kg: the nearest number of packs, half rounding up, and at least one. */
 export function packsFor(quantity, packWeightKg) {
-  return Math.max(1, Math.round(quantity / packWeightKg));
+  // A decimal half can land just below the boundary in binary (0.3 / 0.2).
+  const ratio = quantity / packWeightKg;
+  return Math.max(1, Math.round(ratio + Number.EPSILON * ratio));
 }
 
 function offer(match, quantity, today) {
@@ -596,11 +609,12 @@ export async function sourceItems(stores, source) {
   if (store.id === 'shufersal') {
     const body = await callStore(store, 'get_order', { order });
     info = { store: store.id, order: body.order?.code ?? order, created: body.order?.created ?? null, paid: body.order?.total ?? null };
-    lines = (body.items ?? []).map((i) => {
-      const grams = i.unit === 'g' || (i.sellingMethod && i.sellingMethod !== 'BY_UNIT' && i.quantity >= 50);
+    lines = sourceLines(body.items).map((i) => {
+      const grams = i.unit === 'g' || (!i.unit && i.sellingMethod && i.sellingMethod !== 'BY_UNIT' && i.quantity >= 50);
       const code = shufersalBarcode(i.code);
+      const quantity = sourceQuantity(i.quantity);
       // A packaged line (BY_PACKAGE) is one pack of about that weight: priced per kg where a store sells it by weight, otherwise as one pack.
-      return { name: i.name, code: i.code, barcode: code.barcode ?? undefined, quantity: grams ? round3(i.quantity / 1000) : i.quantity, ...(grams && i.sellingMethod === 'BY_PACKAGE' ? { packs: 1 } : {}) };
+      return { name: i.name, code: i.code, barcode: code.barcode ?? undefined, quantity: grams ? round3(quantity / 1000) : quantity, ...(grams && i.sellingMethod === 'BY_PACKAGE' ? { packs: 1 } : {}) };
     });
   } else {
     let id = order;
@@ -611,16 +625,25 @@ export async function sourceItems(stores, source) {
     }
     const body = await callStore(store, 'rami_levy_view_order', { orderId: String(id) });
     info = { store: store.id, order: String(body.orderId ?? id), created: body.createdAt ?? null, paid: body.total ?? null };
-    lines = (body.lines ?? []).map((l) => ({ name: l.name, code: String(l.productId), quantity: Number(l.qty) || 1 }));
+    lines = sourceLines(body.lines).map((l) => ({ name: l.name, code: l.productId, quantity: sourceQuantity(l.qty) }));
   }
   if (!lines.length) throw new StoreError(`order ${info.order} has no product lines`, 'NOT_FOUND');
   if (lines.length > MAX_SOURCE_LINES) throw new StoreError(`order ${info.order} has more than ${MAX_SOURCE_LINES} lines`, 'INVALID_ARGUMENT');
-  const items = lines
-    .filter((l) => l.name && l.quantity > 0 && l.quantity <= 100)
-    .map((l) => ({ query: l.barcode ?? l.name, quantity: l.quantity, ...(l.packs ? { packs: l.packs } : {}), ...(l.barcode ? { barcode: l.barcode, fallbackQuery: l.name, label: l.name } : {}), pin: { [store.id]: l.code }, sourceLine: { name: l.name, code: l.code } }));
+  const items = lines.map((l, i) => {
+    const code = typeof l.code === 'string' || Number.isSafeInteger(l.code) ? String(l.code).trim() : '';
+    if (!code || typeof l.name !== 'string' || !l.name.trim()) throw new StoreError(`past order line ${i + 1} needs a product code and name`, 'INVALID_ARGUMENT');
+    if (!(l.quantity > 0 && l.quantity <= 100)) throw new StoreError(`past order line ${i + 1}: quantity must be above 0 and at most 100`, 'INVALID_QUANTITY');
+    return { query: l.barcode ?? l.name, quantity: l.quantity, ...(l.packs ? { packs: l.packs } : {}), ...(l.barcode ? { barcode: l.barcode, fallbackQuery: l.name, label: l.name } : {}), pin: { [store.id]: code }, sourceLine: { name: l.name, code } };
+  });
   return { info, items };
 }
 
+function sourceLines(rows = []) {
+  if (!Array.isArray(rows) || rows.some((row) => !row || typeof row !== 'object')) throw new StoreError('past order has invalid product lines', 'INVALID_ARGUMENT');
+  return rows;
+}
+
+const sourceQuantity = (value) => typeof value === 'number' || (typeof value === 'string' && /^\d+(?:\.\d+)?$/.test(value.trim())) ? Number(value) : NaN;
 const round3 = (n) => Math.round(n * 1000) / 1000;
 
 /** A search hit whose value holds only products related to the query (barcode and number queries are exact already). */
@@ -744,6 +767,10 @@ export async function compareBasket(stores, args = {}, { timeoutMs = 45_000, cac
           identical = false;
         } else unavailable[s.id] = unavailableMatch(named, options, {});
       }
+      if (it.sourceLine && matches[s.id] && (pinned ? matches[s.id].productId !== pinned : !it.barcode)) {
+        byName.add(s.id);
+        identical = false;
+      }
     }
     const nearest = {};
     for (const s of selected) {
@@ -771,7 +798,8 @@ export async function compareBasket(stores, args = {}, { timeoutMs = 45_000, cac
       ...(it.barcode ? { searchedBy: 'barcode' } : {}),
       ...(it.sourceLine ? { sourceLine: it.sourceLine } : {}),
       ...(equivalence && equivalence !== 'match' ? { notEquivalent: equivalence } : {}),
-      ...(Object.keys(constraints).length ? { constraints: { ...constraints, ...(constraints.size ? { size: constraints.size.label } : {}) } } : {}),
+      ...(Object.keys(constraints).length ? { constraints: { ...constraints, ...(constraints.size ? { size: constraints.size.label } : {}),
+        ...(constraints.size?.each ? { itemSize: constraints.size.each } : {}) } } : {}),
       ...(it.preference ? { preference: it.preference } : {}),
       quantity: it.quantity,
       ...(it.packs ? { packs: it.packs, note: `about ${it.quantity} kg; stores selling it by weight are priced for that, others for ${it.packs} pack` } : {}),
@@ -884,6 +912,7 @@ export async function compareBasket(stores, args = {}, { timeoutMs = 45_000, cac
     }
   }
   if (lines.some((l) => l.constraints && Object.values(l.offers).some((o) => !o))) notes.push('A store with no product matching the size, count or grade in the query lists the item as missing rather than offering a different one.');
+  if (lines.some((l) => l.constraints?.unverifiedPack || (l.constraints?.itemSize && Object.values(l.offers).some((o) => !o)))) notes.push('Confirm the number of units and the size of each unit before choosing a different pack.');
   const foreign = lines.filter((l) => untranslated(l)).map((l) => l.query);
   if (foreign.length) notes.push(`The store catalogs are in Hebrew and these items have no Hebrew letters: ${foreign.join(', ')}. Their offers are marked ${UNTRANSLATED} and left out of every total. Translate them to Hebrew (for example milk → חלב) and compare again.`);
   for (const [id, st] of Object.entries(status)) if (st.stale) notes.push(`${id} did not answer; its prices are cached from ${st.fetchedAt}.`);
