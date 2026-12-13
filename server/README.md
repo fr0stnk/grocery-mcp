@@ -251,6 +251,8 @@ When increasing an existing line, the reported starting quantity, a fresh cart r
 
 V1 verifies quantities and line totals after the change. The retailer has no conditional write. Prices and the cart can still change after the final check. The per-account lock coordinates v1 writers sharing the same local journal. Direct retailer edits and the original tools are outside that lock. No call places an order or takes payment.
 
+The audit log records the v1 outcome separately from response delivery (`ok`, `tool_error` or `rpc_error` in `details.delivery`). Losing access or failing to persist a result after a possible write records `unknown`. A denied request before dispatch records `rejected`. These events omit cart contents, approval references and retry keys.
+
 The versioned SQLite journal lives in a private `.cart-changes-v1` directory appended to the database filename. Move, back up and restore it together with that database while writers are stopped. Keep its directory private and retain the current journal after writes. Restoring an earlier journal can lose a reservation. The journal stores scoped identifiers and hashed retry keys. It drops preview contents at reservation, keeps terminal states and requested-line quantity evidence for replay, and removes unused references more than a day past expiry when another plan or preview is saved. An interrupted reservation becomes `unknown` when checked after restart.
 
 ### Household preferences

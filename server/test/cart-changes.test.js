@@ -110,6 +110,12 @@ async function fixture(t) {
   return { ...connection(), connection, accounts, db, file, state, clock, owner, shopper, stores };
 }
 
+function assertApplyAudit(f, outcome, delivery) {
+  const row = f.db.prepare("SELECT outcome, details FROM audit_log WHERE tool='apply_cart_change' ORDER BY rowid DESC LIMIT 1").get();
+  assert.equal(row.outcome, outcome);
+  assert.deepEqual(JSON.parse(row.details), { delivery });
+}
+
 test('an adapter reconnect while awaiting the client prevents dispatch across connections', async () => {
   const store = new StoreClient({ id: shuf, cacheKey: 'fixture' });
   let writes = 0;
@@ -170,7 +176,9 @@ test('unknown versions, unapproved edits, duplicate codes, guessed references an
   const second = await f.prepare();
   assert.equal(f.state.writes, 0);
   assert.equal((await f.call(names[2], args)).state, 'verified');
+  assertApplyAudit(f, 'verified', 'ok');
   assert.equal((await f.call(names[2], second.args)).error.code, 'IDEMPOTENCY_KEY_CONFLICT');
+  assertApplyAudit(f, 'rejected', 'tool_error');
   assert.equal((await f.call(names[2], { ...args, idempotency_key: 'new' })).error.code, 'IDEMPOTENCY_KEY_CONFLICT');
   assert.equal(f.state.writes, 1);
 });
@@ -222,6 +230,7 @@ test('rights and the explicit selection are rechecked at the last awaited read, 
     f.db.prepare("DELETE FROM store_access WHERE user_id='shopper' AND store_account_id=?").run(f.accounts[shuf]);
   };
   await assert.rejects(f.call(names[2], args, f.shopper), { code: 'FORBIDDEN' });
+  assertApplyAudit(f, 'rejected', 'rpc_error');
   await assert.rejects(f.call(names[3], status, f.shopper), { code: 'FORBIDDEN' });
   await assert.rejects(f.call(names[2], args, f.shopper), { code: 'FORBIDDEN' });
   f.state.onView = null;
@@ -233,6 +242,26 @@ test('rights and the explicit selection are rechecked at the last awaited read, 
   };
   await assert.rejects(f.call(names[2], own.args), { code: 'ACCOUNT_SELECTION_CHANGED' });
   assert.equal(f.state.writes, 0);
+});
+
+test('revoking access after the write hides the result but audits uncertainty and prevents resending', async t => {
+  const f = await fixture(t);
+  const { args } = await f.prepare(f.shopper);
+  f.state.onRequest = request => {
+    if (request.params?.arguments?.dry_run === false) {
+      f.db.prepare("DELETE FROM store_access WHERE user_id='shopper' AND store_account_id=?").run(f.accounts[shuf]);
+    }
+  };
+  await assert.rejects(f.call(names[2], args, f.shopper), { code: 'FORBIDDEN' });
+  assertApplyAudit(f, 'unknown', 'rpc_error');
+  assert.equal(f.state.writes, 1);
+  await assert.rejects(f.call(names[2], args, f.shopper), { code: 'FORBIDDEN' });
+  assertApplyAudit(f, 'rejected', 'rpc_error');
+  f.db.prepare("INSERT INTO store_access(user_id,store_account_id,role,created_at) VALUES('shopper',?,'shopper','now')").run(f.accounts[shuf]);
+  createStoreSelections(f.db).choose(f.shopper.userId, f.accounts[shuf], shuf);
+  assert.equal((await f.call(names[2], args, f.shopper)).state, 'unknown');
+  assertApplyAudit(f, 'unknown', 'ok');
+  assert.equal(f.state.writes, 1);
 });
 
 test('concurrent calls across journal connections return pending or busy without a second write', async t => {
@@ -286,10 +315,12 @@ test('failure to save a write leaves a durable reservation that becomes unknown 
   const failed = new DatabaseSync(f.file + '.cart-changes-v1/changes.db');
   failed.exec("CREATE TRIGGER sim_failure BEFORE UPDATE OF state ON changes WHEN NEW.state='verified' BEGIN SELECT RAISE(ABORT,'internal fixture text'); END");
   await assert.rejects(f.call(names[2], args), { code: 'ACCOUNT_UNAVAILABLE' });
+  assertApplyAudit(f, 'unknown', 'rpc_error');
   failed.close();
   f.close();
   const resumed = f.connection();
   assert.equal((await resumed.call(names[2], args)).state, 'unknown');
+  assertApplyAudit(f, 'unknown', 'ok');
   assert.equal((await resumed.call(names[3], { preview_id: args.preview_id })).state, 'unknown');
   assert.equal(f.state.writes, 1);
 });

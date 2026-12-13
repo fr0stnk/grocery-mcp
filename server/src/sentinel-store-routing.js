@@ -294,7 +294,7 @@ export function createSentinelStoreRouter({ db, history, requestPi, accountOrigi
     });
   }
 
-  function cartAccess(principal, id) {
+  function cartAccess(principal, id, trackDispatch) {
     const selected = selections.list(principal.userId).find(choice => choice.id === id);
     if (!selected) throw routeError('FORBIDDEN');
     const account = current(principal, selected.store, [], id);
@@ -329,12 +329,21 @@ export function createSentinelStoreRouter({ db, history, requestPi, accountOrigi
         const fresh = verify(true);
         if (!generation || fresh.store !== 'shufersal') throw routeError('FORBIDDEN');
         // An older router must reject the operation before it can dispatch a write.
-        const response = await send(APPROVED_CART_OPERATION, {
-          principal, bindings: [fresh], accountId: id, expectedAccountId: id,
-          params: { name: ADD_BASKET_TOOL.name, cartGeneration: generation,
-            arguments: { store: 'shufersal', dry_run: false, items },
-            approval: { baseline, expected, expires, subtotalAgorot } },
-        }, id, { unavailable: 'CART_SYNC_UNCONFIRMED' });
+        // The final access check or journal update can fail even after a successful write.
+        trackDispatch(true);
+        let response;
+        try {
+          response = await send(APPROVED_CART_OPERATION, {
+            principal, bindings: [fresh], accountId: id, expectedAccountId: id,
+            params: { name: ADD_BASKET_TOOL.name, cartGeneration: generation,
+              arguments: { store: 'shufersal', dry_run: false, items },
+              approval: { baseline, expected, expires, subtotalAgorot } },
+          }, id, { unavailable: 'CART_SYNC_UNCONFIRMED' });
+        } catch (error) {
+          if (error?.code === 'CART_CHANGE_NOT_SENT') trackDispatch(false);
+          throw error;
+        }
+        if (response?.outcome === 'not_sent') trackDispatch(false);
         verify(true);
         return response;
       },
@@ -347,18 +356,28 @@ export function createSentinelStoreRouter({ db, history, requestPi, accountOrigi
     if (cartChanges && isCartChange(name)) {
       const started = Date.now();
       let outcome = 'rejected';
+      let delivery = 'rpc_error';
+      const access = (actor, id) => cartAccess(actor, id, possibleWrite => {
+        outcome = possibleWrite ? 'unknown' : 'rejected';
+      });
       try {
-        const answer = await runCartChange({ name, args, principal, journal: cartChanges, access: cartAccess, now });
-        if (answer.isError) return answer;
+        const answer = await runCartChange({ name, args, principal, journal: cartChanges, access, now });
+        if (answer.isError) {
+          delivery = 'tool_error';
+          return answer;
+        }
+        const reply = result(answer);
         outcome = answer.state;
-        return result(answer);
+        delivery = 'ok';
+        return reply;
       } catch (error) {
         if (['FORBIDDEN', 'INVALID_ARGUMENT', 'ACCOUNT_SELECTION_CHANGED', 'ACCOUNT_BINDING_MISMATCH', 'ACCOUNT_RECONNECT_REQUIRED'].includes(error.code)) {
           throw routeError(error.code);
         }
         throw routeError('ACCOUNT_UNAVAILABLE');
       } finally {
-        try { recordAudit(db, { userId: principal.userId, tool: name, outcome, durationMs: Date.now() - started }); }
+        try { recordAudit(db, { userId: principal.userId, tool: name, outcome, durationMs: Date.now() - started,
+          details: JSON.stringify({ delivery }) }); }
         catch { /* The persisted outcome remains authoritative. */ }
       }
     }
