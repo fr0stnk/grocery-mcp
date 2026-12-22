@@ -21,7 +21,7 @@
     "lint": "eslint ."
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@modelcontextprotocol/sdk": "^1.32.3",
     "altcha": "3.8.0",
     "altcha-lib": "2.10.0",
     "openid-client": "6.9.1"
